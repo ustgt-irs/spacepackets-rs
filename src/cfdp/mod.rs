@@ -76,10 +76,7 @@ impl From<bool> for CrcFlag {
 
 impl From<CrcFlag> for bool {
     fn from(value: CrcFlag) -> Self {
-        if value == CrcFlag::WithCrc {
-            return true;
-        }
-        false
+        value == CrcFlag::WithCrc
     }
 }
 
