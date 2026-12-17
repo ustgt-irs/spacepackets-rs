@@ -102,7 +102,7 @@ impl EofPdu {
         let (pdu_header, mut current_idx) = PduHeader::from_bytes(buf)?;
         let full_len_without_crc = pdu_header.verify_length_and_checksum(buf)?;
         let is_large_file = pdu_header.pdu_conf.file_flag == LargeFileFlag::Large;
-        let mut min_expected_len = 2 + 4 + 4;
+        let mut min_expected_len = current_idx + 2 + 4 + 4;
         if is_large_file {
             min_expected_len += 4;
         }
@@ -131,7 +131,9 @@ impl EofPdu {
         current_idx += fss_field_len;
         let mut fault_location = None;
         if condition_code != ConditionCode::NoError && current_idx < full_len_without_crc {
-            fault_location = Some(EntityIdTlv::from_bytes(&buf[current_idx..])?);
+            fault_location = Some(EntityIdTlv::from_bytes(
+                &buf[current_idx..full_len_without_crc],
+            )?);
         }
         Ok(Self {
             pdu_header,
@@ -397,5 +399,57 @@ mod tests {
     #[test]
     fn test_with_fault_location_and_error_and_crc() {
         generic_test_with_fault_location_and_error(CrcFlag::WithCrc);
+    }
+
+    #[test]
+    fn eof_without_a_checksum_too_small() {
+        let eof_raw_without_cksum = &[0x20, 0, 3, 0, 1, 0, 2, 4, 0, 0];
+        let maybe_eof = EofPdu::from_bytes(eof_raw_without_cksum);
+        assert!(maybe_eof.is_err());
+        assert_eq!(
+            maybe_eof.unwrap_err(),
+            PduError::ByteConversion(ByteConversionError::FromSliceTooSmall {
+                found: 10,
+                expected: 17
+            })
+        );
+    }
+
+    #[test]
+    fn eof_without_file_size_too_small() {
+        let eof_without_file_size = &[0x20, 0, 7, 0, 1, 0, 2, 4, 0, 0, 0, 0, 0, 0];
+        let maybe_eof = EofPdu::from_bytes(eof_without_file_size);
+        assert!(maybe_eof.is_err());
+        assert_eq!(
+            maybe_eof.unwrap_err(),
+            PduError::ByteConversion(ByteConversionError::FromSliceTooSmall {
+                found: 14,
+                expected: 17
+            })
+        );
+    }
+
+    #[test]
+    fn eof_entity_id_tlv_too_small() {
+        let eof_with_truncated_tlv = &[
+            0x20, 0, 12, 0, 1, 0, 2, 4, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 8,
+        ];
+        assert!(EofPdu::from_bytes(eof_with_truncated_tlv).is_err());
+    }
+
+    #[test]
+    fn eof_entity_id_tlv_value_in_trailing_bytes() {
+        let eof_with_tlv_value_outside_pdu = &[
+            0x20, 0, 12, 0, 1, 0, 2, 4, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 6, 1, 5,
+        ];
+        assert_eq!(
+            EofPdu::from_bytes(eof_with_tlv_value_outside_pdu).unwrap_err(),
+            PduError::TlvLv(crate::cfdp::TlvLvError::ByteConversion(
+                ByteConversionError::FromSliceTooSmall {
+                    found: 2,
+                    expected: 3
+                }
+            ))
+        );
     }
 }
