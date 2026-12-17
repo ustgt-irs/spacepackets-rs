@@ -537,12 +537,19 @@ impl EntityIdTlv {
     pub fn from_bytes(buf: &[u8]) -> Result<Self, TlvLvError> {
         Self::len_check(buf)?;
         verify_tlv_type(buf[0], TlvType::EntityId)?;
-        let len = buf[1];
+        let len = buf[1] as usize;
         if len != 1 && len != 2 && len != 4 && len != 8 {
-            return Err(TlvLvError::InvalidValueLength(len as usize));
+            return Err(TlvLvError::InvalidValueLength(len));
+        }
+        if buf.len() < 2 + len {
+            return Err(ByteConversionError::FromSliceTooSmall {
+                found: buf.len(),
+                expected: 2 + len,
+            }
+            .into());
         }
         // Okay to unwrap here. The checks before make sure that the deserialization never fails
-        let entity_id = UnsignedByteField::new_from_be_bytes(len as usize, &buf[2..]).unwrap();
+        let entity_id = UnsignedByteField::new_from_be_bytes(len, &buf[2..2 + len]).unwrap();
         Ok(Self { entity_id })
     }
 

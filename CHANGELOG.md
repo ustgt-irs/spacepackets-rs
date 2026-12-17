@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 # [unreleased]
 
+## Fixed
+
+Several CFDP PDU readers panicked on malformed input instead of returning an error. They also
+read fields from bytes behind the PDU, like trailing bytes in the buffer or the CRC.
+
+- `EofPdu::from_bytes` now includes the PDU header in its minimum length check and only parses the
+  fault location from bytes of the PDU.
+- `FileDataPdu::from_bytes` now checks that the segment metadata and the offset field fit into the
+  buffer, including the 8 byte offset of large files.
+- `NakPduReader::from_bytes` now includes the PDU header in its minimum length check and checks the
+  scope fields against the PDU length instead of the buffer length.
+- `MetadataPduReader::from_bytes` now only parses the file names and options from bytes of the
+  PDU.
+- `EntityIdTlv::from_bytes` now checks that the buffer contains the full value field.
+
 # [v0.19.0] 2026-10-28
 
 ## Changed
