@@ -642,13 +642,9 @@ impl TryFrom<Tlv<'_>> for EntityIdTlv {
 /// Does the [FilestoreActionCode] have a second filename?
 #[inline]
 pub fn fs_request_has_second_filename(action_code: FilestoreActionCode) -> bool {
-    if action_code == FilestoreActionCode::RenameFile
+    action_code == FilestoreActionCode::RenameFile
         || action_code == FilestoreActionCode::AppendFile
         || action_code == FilestoreActionCode::ReplaceFile
-    {
-        return true;
-    }
-    false
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -1003,13 +999,9 @@ impl<'first_name, 'second_name, 'fs_msg> FilestoreResponseTlv<'first_name, 'seco
 
     /// Check whether this response has a second filename.
     pub fn has_second_filename(action_code: FilestoreActionCode) -> bool {
-        if action_code == FilestoreActionCode::RenameFile
+        action_code == FilestoreActionCode::RenameFile
             || action_code == FilestoreActionCode::AppendFile
             || action_code == FilestoreActionCode::ReplaceFile
-        {
-            return true;
-        }
-        false
     }
 
     /// Action code.

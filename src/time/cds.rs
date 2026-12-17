@@ -977,13 +977,9 @@ impl TimeWriter for CdsTime<DaysLen24Bits> {
 
 impl<DaysLenProvider: ProvidesDaysLength> PartialEq for CdsTime<DaysLenProvider> {
     fn eq(&self, other: &Self) -> bool {
-        if self.ccsds_days == other.ccsds_days
+        self.ccsds_days == other.ccsds_days
             && self.ms_of_day == other.ms_of_day
             && self.precision_as_ns().unwrap_or(0) == other.precision_as_ns().unwrap_or(0)
-        {
-            return true;
-        }
-        false
     }
 }
 
