@@ -661,7 +661,7 @@ impl<'seg_reqs> NakPduReader<'seg_reqs> {
         let full_len_without_crc = pdu_header.verify_length_and_checksum(buf)?;
         // Minimum length of 9: 1 byte directive field and start and end of scope for normal file
         // size.
-        generic_length_checks_pdu_deserialization(buf, 9, full_len_without_crc)?;
+        generic_length_checks_pdu_deserialization(buf, current_idx + 9, full_len_without_crc)?;
         let directive_type = FileDirectiveType::try_from(buf[current_idx]).map_err(|_| {
             PduError::InvalidDirectiveType {
                 found: buf[current_idx],
@@ -678,10 +678,10 @@ impl<'seg_reqs> NakPduReader<'seg_reqs> {
         let start_of_scope;
         let end_of_scope;
         if pdu_header.common_pdu_conf().file_flag == LargeFileFlag::Large {
-            if current_idx + 16 > buf.len() {
+            if current_idx + 16 > full_len_without_crc {
                 return Err(PduError::ByteConversion(
                     ByteConversionError::FromSliceTooSmall {
-                        found: buf.len(),
+                        found: full_len_without_crc,
                         expected: current_idx + 16,
                     },
                 ));
@@ -693,10 +693,10 @@ impl<'seg_reqs> NakPduReader<'seg_reqs> {
                 u64::from_be_bytes(buf[current_idx..current_idx + 8].try_into().unwrap());
             current_idx += 8;
         } else {
-            if current_idx + 8 > buf.len() {
+            if current_idx + 8 > full_len_without_crc {
                 return Err(PduError::ByteConversion(
                     ByteConversionError::FromSliceTooSmall {
-                        found: buf.len(),
+                        found: full_len_without_crc,
                         expected: current_idx + 8,
                     },
                 ));
@@ -1401,6 +1401,32 @@ mod tests {
             4,
             NakPduCreatorWithReservedSeqReqsBuf::calculate_max_segment_requests(90, &pdu_header)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn nak_too_small_with_valid_crc() {
+        let nak_too_small = &[0x22, 0, 9, 0, 1, 0, 2, 8, 0, 0, 0, 0, 0, 0, 0xA9, 0xF4];
+        assert!(NakPduReader::from_bytes(nak_too_small).is_err());
+    }
+
+    #[test]
+    fn nak_too_small_with_trailing_bytes() {
+        let nak_too_small = &[0x20, 0, 5, 0, 1, 0, 2, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(NakPduReader::from_bytes(nak_too_small).is_err());
+    }
+
+    #[test]
+    fn nak_large_file_scope_in_trailing_bytes() {
+        let nak_with_scope_outside_pdu = &[
+            0x21, 0, 9, 0, 1, 0, 2, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            NakPduReader::from_bytes(nak_with_scope_outside_pdu).unwrap_err(),
+            PduError::ByteConversion(ByteConversionError::FromSliceTooSmall {
+                found: 16,
+                expected: 24
+            })
         );
     }
 }

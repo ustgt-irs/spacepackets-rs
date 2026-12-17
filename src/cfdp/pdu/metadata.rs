@@ -356,17 +356,19 @@ impl<'raw> MetadataPduReader<'raw> {
             file_size,
         };
         current_idx += 1 + fss_len;
-        let src_file_name = Lv::from_bytes(&buf[current_idx..])?;
+        let pdu_buf = &buf[..full_len_without_crc];
+        let src_file_name = Lv::from_bytes(&pdu_buf[current_idx..])?;
         current_idx += src_file_name.len_full();
-        let dest_file_name = Lv::from_bytes(&buf[current_idx..])?;
+        let dest_file_name = Lv::from_bytes(&pdu_buf[current_idx..])?;
         current_idx += dest_file_name.len_full();
         // All left-over bytes are options.
+        let options = &pdu_buf[current_idx..];
         Ok(Self {
             pdu_header,
             metadata_params,
             src_file_name,
             dest_file_name,
-            options: &buf[current_idx..full_len_without_crc],
+            options,
         })
     }
 
@@ -914,5 +916,11 @@ mod tests {
         };
         assert_eq!(src_name.value_as_str(), Some(Ok(SRC_FILENAME)));
         assert_eq!(dest_name.value_as_str(), Some(Ok(DEST_FILENAME)));
+    }
+
+    #[test]
+    fn metadata_without_dest_name_with_trailing_bytes() {
+        let metadata_without_dest_name = &[0x20, 0, 7, 0, 1, 0, 2, 7, 0, 0, 0, 0, 0, 0, 1, 0x61];
+        assert!(MetadataPduReader::from_bytes(metadata_without_dest_name).is_err());
     }
 }

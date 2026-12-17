@@ -96,6 +96,12 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
         }
         let mut metadata = None;
         let seg_metadata_len = (buf[0] & 0b111111) as usize;
+        if buf.len() < 1 + seg_metadata_len {
+            return Err(ByteConversionError::FromSliceTooSmall {
+                found: buf.len(),
+                expected: 1 + seg_metadata_len,
+            });
+        }
         if seg_metadata_len > 0 {
             metadata = Some(&buf[1..1 + seg_metadata_len]);
         }
@@ -251,12 +257,26 @@ impl<'seg_meta, 'file_data> FileDataPdu<'seg_meta, 'file_data> {
     pub fn from_bytes<'buf: 'seg_meta + 'file_data>(buf: &'buf [u8]) -> Result<Self, PduError> {
         let (pdu_header, mut current_idx) = PduHeader::from_bytes(buf)?;
         let full_len_without_crc = pdu_header.verify_length_and_checksum(buf)?;
-        let min_expected_len = current_idx + core::mem::size_of::<u32>();
+        let mut min_expected_len = current_idx + core::mem::size_of::<u32>();
+        if pdu_header.pdu_conf.file_flag == LargeFileFlag::Large {
+            min_expected_len += 4;
+        }
         generic_length_checks_pdu_deserialization(buf, min_expected_len, full_len_without_crc)?;
         let mut segment_metadata = None;
         if pdu_header.seg_metadata_flag == SegmentMetadataFlag::Present {
             segment_metadata = Some(SegmentMetadata::from_bytes(&buf[current_idx..])?);
             current_idx += segment_metadata.as_ref().unwrap().len_written();
+        }
+        min_expected_len = current_idx + 4;
+        if pdu_header.pdu_conf.file_flag == LargeFileFlag::Large {
+            min_expected_len += 4;
+        }
+        if buf.len() < min_expected_len {
+            return Err(ByteConversionError::FromSliceTooSmall {
+                found: current_idx,
+                expected: min_expected_len,
+            }
+            .into());
         }
         let (fss, offset) = read_fss_field(pdu_header.pdu_conf.file_flag, &buf[current_idx..]);
         current_idx += fss;
@@ -883,5 +903,23 @@ mod tests {
             calculate_max_file_seg_len_for_max_packet_len_and_pdu_header(&pdu_header, 14, None),
             0
         );
+    }
+
+    #[test]
+    fn file_data_large_file_offset_too_small() {
+        let data_with_short_offset = &[0x31, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0];
+        assert!(FileDataPdu::from_bytes(data_with_short_offset).is_err());
+    }
+
+    #[test]
+    fn file_data_segment_metadata_too_small() {
+        let data_with_missing_seg_metadata = &[0x30, 0, 5, 8, 1, 0, 2, 63, 0, 0, 0, 0];
+        assert!(FileDataPdu::from_bytes(data_with_missing_seg_metadata).is_err());
+    }
+
+    #[test]
+    fn file_data_segment_metadata_without_offset() {
+        let data_without_offset = &[0x30, 0, 5, 8, 1, 0, 2, 4, 0, 0, 0, 0];
+        assert!(FileDataPdu::from_bytes(data_without_offset).is_err());
     }
 }
