@@ -455,7 +455,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
         self.sp_header.data_len =
-            self.len_written() as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
+            (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
 
     /// This function should be called before the TM packet is serialized if
@@ -1114,10 +1114,11 @@ impl<'raw_data> PusTmReader<'raw_data> {
             }
             .into());
         }
-        if total_len < PUS_TM_MIN_LEN_WITHOUT_SOURCE_DATA {
+        let min_len = min_packet_len(reader_config.timestamp_len, reader_config.has_checksum);
+        if total_len < min_len {
             return Err(ByteConversionError::FromSliceTooSmall {
                 found: total_len,
-                expected: PUS_TM_MIN_LEN_WITHOUT_SOURCE_DATA,
+                expected: min_len,
             }
             .into());
         }
@@ -1297,6 +1298,11 @@ impl PartialEq<PusTmReader<'_>> for PusTmCreator<'_, '_> {
     }
 }
 
+/// Length of a telemetry packet without source data.
+const fn min_packet_len(timestamp_len: usize, has_checksum: bool) -> usize {
+    CCSDS_HEADER_LEN + PUS_TM_MIN_SEC_HEADER_LEN + timestamp_len + if has_checksum { 2 } else { 0 }
+}
+
 /// This is a helper class to update certain fields in a raw PUS telemetry packet directly in place.
 /// This can be more efficient than creating a full [PusTmReader], modifying the fields and then
 /// writing it back to another buffer.
@@ -1321,15 +1327,12 @@ impl<'raw> PusTmZeroCopyWriter<'raw> {
     /// packet.
     pub fn new(raw_tm: &'raw mut [u8], timestamp_len: usize, has_checksum: bool) -> Option<Self> {
         let raw_tm_len = raw_tm.len();
-        let min_len = CCSDS_HEADER_LEN
-            + PUS_TM_MIN_SEC_HEADER_LEN
-            + timestamp_len
-            + if has_checksum { 2 } else { 0 };
+        let min_len = min_packet_len(timestamp_len, has_checksum);
         if raw_tm_len < min_len {
             return None;
         }
         let sp_header = crate::zc::SpHeader::read_from_bytes(&raw_tm[0..CCSDS_HEADER_LEN]).unwrap();
-        if raw_tm_len < sp_header.packet_len() {
+        if raw_tm_len < sp_header.packet_len() || sp_header.packet_len() < min_len {
             return None;
         }
         let writer = Self {
@@ -2359,5 +2362,28 @@ mod tests {
         };
         assert_eq!(timestamp, dummy_timestamp());
         assert_eq!(source_data, &src_data);
+    }
+
+    #[test]
+    fn test_reader_packet_shorter_than_its_timestamp() {
+        // 17 bytes, all right but for a time stamp of 7 bytes that is not there.
+        let mut tm = alloc::vec![0x08, 1, 0xC0, 0, 0, 10, 0x20, 1, 1, 0, 0, 0, 0, 1, 2];
+        let crc = CRC_CCITT_FALSE.checksum(&tm);
+        tm.extend(crc.to_be_bytes());
+        assert!(PusTmReader::new(&tm, 2).is_ok());
+        assert!(PusTmReader::new(&tm, 7).is_err());
+    }
+
+    #[test]
+    fn test_reader_no_checksum_packet_shorter_than_its_timestamp() {
+        let tm = [0x08, 0, 0, 0, 0, 8, 0x20, 1, 1, 0, 0, 0, 0, 1, 2, 3, 4];
+        assert!(PusTmReader::new_no_checksum(&tm, 3).is_err());
+    }
+
+    #[test]
+    fn test_zero_copy_writer_length_field_shorter_than_the_headers() {
+        let mut buf = [0u8; 20];
+        let writer = PusTmZeroCopyWriter::new(&mut buf, 0, true);
+        assert!(writer.is_none_or(|w| w.user_data().is_empty()));
     }
 }

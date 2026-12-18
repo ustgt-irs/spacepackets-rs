@@ -174,7 +174,7 @@ pub fn ms_of_day_using_sysclock() -> u32 {
 pub fn ms_of_day(seconds_since_epoch: f64) -> u32 {
     let fraction_ms = seconds_since_epoch - seconds_since_epoch.floor();
     let ms_of_day: u32 = (((seconds_since_epoch.floor() as u32 % SECONDS_PER_DAY) * 1000) as f64
-        + fraction_ms)
+        + fraction_ms * 1000.0)
         .floor() as u32;
     ms_of_day
 }
@@ -422,33 +422,7 @@ impl PartialOrd for UnixTime {
 
 impl Ord for UnixTime {
     fn cmp(&self, other: &Self) -> Ordering {
-        if self == other {
-            return Ordering::Equal;
-        }
-        match self.secs.cmp(&other.secs) {
-            Ordering::Less => return Ordering::Less,
-            Ordering::Greater => return Ordering::Greater,
-            _ => (),
-        }
-
-        match self.subsec_millis().cmp(&other.subsec_millis()) {
-            Ordering::Less => {
-                return if self.secs < 0 {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                };
-            }
-            Ordering::Greater => {
-                return if self.secs < 0 {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                };
-            }
-            Ordering::Equal => (),
-        }
-        Ordering::Equal
+        (self.secs, self.subsec_nanos).cmp(&(other.secs, other.subsec_nanos))
     }
 }
 
@@ -485,15 +459,9 @@ fn get_new_stamp_after_addition(current_stamp: &UnixTime, duration: Duration) ->
     let mut new_subsec_nanos = current_stamp.subsec_nanos() + duration.subsec_nanos();
     let mut new_unix_seconds = current_stamp.secs;
     let mut increment_seconds = |value: u32| {
-        if new_unix_seconds < 0 {
-            new_unix_seconds = new_unix_seconds
-                .checked_sub(value.into())
-                .expect("new unix seconds would exceed i64::MIN");
-        } else {
-            new_unix_seconds = new_unix_seconds
-                .checked_add(value.into())
-                .expect("new unix seconds would exceed i64::MAX");
-        }
+        new_unix_seconds = new_unix_seconds
+            .checked_add(value.into())
+            .expect("new unix seconds would exceed i64::MAX");
     };
     if new_subsec_nanos >= 1_000_000_000 {
         new_subsec_nanos -= 1_000_000_000;
@@ -633,11 +601,12 @@ mod tests {
         let stamp0 = UnixTime::new_only_secs(-5);
         let stamp1 = UnixTime::new_subsec_millis_checked(-5, 500).unwrap();
         let stamp2 = UnixTime::new_only_secs(-6);
-        assert!(stamp0 > stamp1);
+        // The nanoseconds count forwards from the second, also before 1970: -4.5 s.
+        assert!(stamp1 > stamp0);
         assert!(stamp0 > stamp2);
         assert!(stamp1 > stamp2);
         assert!(stamp1 >= stamp2);
-        assert!(stamp0 >= stamp1);
+        assert!(stamp1 >= stamp0);
     }
 
     #[test]
@@ -645,10 +614,11 @@ mod tests {
         let stamp0 = UnixTime::new_only_secs(-5);
         let stamp1 = UnixTime::new_subsec_millis_checked(-5, 500).unwrap();
         let stamp2 = UnixTime::new_only_secs(-6);
+        // The nanoseconds count forwards from the second, also before 1970: -4.5 s.
         assert!(stamp2 < stamp1);
         assert!(stamp2 < stamp0);
-        assert!(stamp1 < stamp0);
-        assert!(stamp1 <= stamp0);
+        assert!(stamp0 < stamp1);
+        assert!(stamp0 <= stamp1);
         assert!(stamp2 <= stamp1);
     }
 
@@ -776,5 +746,36 @@ mod tests {
         let unix_time = UnixTime::from(timelib_dt);
         let timelib_converted_back = unix_time.timelib_date_time().unwrap();
         assert_eq!(timelib_dt, timelib_converted_back);
+    }
+
+    #[test]
+    fn test_add_duration_before_1970() {
+        assert_eq!(
+            UnixTime::new(-10, 0) + Duration::from_secs(1),
+            UnixTime::new(-9, 0)
+        );
+        assert_eq!(
+            UnixTime::new(-1, 600_000_000) + Duration::from_millis(500),
+            UnixTime::new(0, 100_000_000)
+        );
+    }
+
+    #[test]
+    fn test_ms_of_day_with_fraction() {
+        assert_eq!(ms_of_day(1.5), 1500);
+    }
+
+    #[test]
+    fn test_ord_within_a_millisecond() {
+        let (a, b) = (UnixTime::new(5, 0), UnixTime::new(5, 1));
+        assert_ne!(a, b);
+        assert!(a < b);
+    }
+
+    #[test]
+    fn test_ord_same_as_chrono() {
+        let (a, b) = (UnixTime::new(-5, 0), UnixTime::new(-5, 500_000_000));
+        assert!(a.chrono_date_time().unwrap() < b.chrono_date_time().unwrap());
+        assert!(a < b);
     }
 }

@@ -68,16 +68,15 @@ impl TryFrom<u8> for FractionalResolution {
 pub fn convert_fractional_part_to_ns(fractional_part: FractionalPart) -> u64 {
     let div = fractional_res_to_div(fractional_part.resolution);
     assert!(fractional_part.counter <= div);
-    10_u64.pow(9) * fractional_part.counter as u64 / div as u64
+    // One unit is 2^-8, 2^-16 or 2^-24 seconds.
+    10_u64.pow(9) * fractional_part.counter as u64 / (div as u64 + 1)
 }
 
-/// Convert the fractional resolution to the divisor used to calculate the fractional part.
+/// The largest value of the fractional part for a resolution: 2^8 - 1, 2^16 - 1 or 2^24 - 1.
+///
+/// One unit of the fractional part is 2^-8, 2^-16 or 2^-24 seconds, so the divisor is one more.
 #[inline(always)]
 pub const fn fractional_res_to_div(res: FractionalResolution) -> u32 {
-    // We do not use the full possible range for a given resolution. This is because if we did
-    // that, the largest value would be equal to the counter being incremented by one. Thus, the
-    // smallest allowed fractions value is 0 while the largest allowed fractions value is the
-    // closest fractions value to the next counter increment.
     (1u32 << (8 * res as u32)) - 1
 }
 
@@ -399,12 +398,11 @@ impl CucTime {
             .1
             .checked_add(leap_seconds)
             .ok_or(TimestampError::Cuc(CucError::LeapSecondCorrectionError))?;
-        if let FractionalResolution::Seconds = self.fractions.resolution {
+        if self.fractions.resolution != FractionalResolution::Seconds {
             self.fractions = fractional_part_from_subsec_ns(
                 self.fractions.resolution,
                 now.subsec_nanos() as u64,
             );
-            return Ok(());
         }
         Ok(())
     }
@@ -420,8 +418,7 @@ impl CucTime {
         if dt.year() < 1958 {
             return Err(DateBeforeCcsdsEpochError(UnixTime::from(*dt)).into());
         }
-        let counter = dt
-            .timestamp()
+        let counter = unix_epoch_to_ccsds_epoch(dt.timestamp())
             .checked_add(i64::from(leap_seconds))
             .ok_or(CucError::LeapSecondCorrectionError)?;
         Self::new_generic(
@@ -450,8 +447,7 @@ impl CucTime {
         counter = counter
             .checked_add(leap_seconds)
             .ok_or(CucError::LeapSecondCorrectionError)?;
-        let fractions =
-            fractional_part_from_subsec_ns(res, unix_time.subsec_millis() as u64 * 10_u64.pow(6));
+        let fractions = fractional_part_from_subsec_ns(res, unix_time.subsec_nanos() as u64);
         Self::new_generic(WidthCounterPair(4, counter), fractions)
     }
 
@@ -532,6 +528,7 @@ impl CucTime {
         if res != self.fractions().resolution() {
             self.fractions = FractionalPart::new(res, 0);
         }
+        self.update_p_field_fractions();
     }
 
     #[inline]
@@ -857,7 +854,7 @@ fn get_time_values_after_duration_addition(
         let max_fractions = fractional_res_to_div(resolution);
         if new_fractions > max_fractions {
             increment_counter(1);
-            new_fractions -= max_fractions;
+            new_fractions -= max_fractions + 1;
         }
         fractional_part = FractionalPart {
             resolution,
@@ -883,8 +880,11 @@ impl Add<Duration> for CucTime {
     fn add(self, duration: Duration) -> Self::Output {
         let (new_counter, new_fractional_part) =
             get_time_values_after_duration_addition(&self, duration);
-        Self::new_with_fractions(new_counter, new_fractional_part)
-            .expect("The generated fractional part should always be valid")
+        Self::new_generic(
+            WidthCounterPair(self.counter.0, new_counter),
+            new_fractional_part,
+        )
+        .expect("The generated fractional part should always be valid")
     }
 }
 
@@ -894,8 +894,11 @@ impl Add<Duration> for &CucTime {
     fn add(self, duration: Duration) -> Self::Output {
         let (new_counter, new_fractional_part) =
             get_time_values_after_duration_addition(self, duration);
-        Self::Output::new_with_fractions(new_counter, new_fractional_part)
-            .expect("The generated fractional part should always be valid")
+        CucTime::new_generic(
+            WidthCounterPair(self.counter.0, new_counter),
+            new_fractional_part,
+        )
+        .expect("The generated fractional part should always be valid")
     }
 }
 
@@ -1215,14 +1218,14 @@ mod tests {
             resolution: FractionalResolution::FourMs,
             counter: 2,
         });
-        // The formula for this is 2/255 * 10e9 = 7.843.137.
-        assert_eq!(ns, 7843137);
+        // The formula for this is 2/256 * 10e9 = 7.812.500.
+        assert_eq!(ns, 7812500);
         // This is the largest value we should be able to pass without this function panicking.
         let ns = convert_fractional_part_to_ns(FractionalPart {
             resolution: FractionalResolution::SixtyNs,
             counter: 2_u32.pow(24) - 2,
         });
-        assert_eq!(ns, 999999940);
+        assert_eq!(ns, 999999880);
     }
 
     #[test]
@@ -1450,7 +1453,10 @@ mod tests {
         let dt = chrono::Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).unwrap();
         let cuc = CucTime::from_chrono_date_time(&dt, FractionalResolution::Seconds, LEAP_SECONDS)
             .unwrap();
-        assert_eq!(cuc.counter(), dt.timestamp() as u32 + LEAP_SECONDS);
+        assert_eq!(
+            cuc.counter(),
+            unix_epoch_to_ccsds_epoch(dt.timestamp()) as u32 + LEAP_SECONDS
+        );
     }
 
     #[test]
@@ -1485,5 +1491,87 @@ mod tests {
         let mut buf: [u8; 16] = [0; 16];
         stamp.write_to_slice(&mut buf).unwrap();
         assert_eq!(stamp_vec, buf[..stamp.len_written()]);
+    }
+
+    #[test]
+    fn test_from_chrono_date_time_same_as_from_unix_time() {
+        // 2023-11-14T22:13:20.5Z
+        let time = UnixTime::new(1_700_000_000, 500_000_000);
+        let date = time.chrono_date_time().unwrap();
+        let res = FractionalResolution::FifteenUs;
+        let from_date = CucTime::from_chrono_date_time(&date, res, LEAP_SECONDS).unwrap();
+        let from_unix = CucTime::from_unix_time(&time, res, LEAP_SECONDS).unwrap();
+        assert_eq!(from_date, from_unix);
+        assert_eq!(from_date.unix_secs(LEAP_SECONDS), time.as_secs());
+    }
+
+    #[test]
+    fn test_from_unix_time_keeps_submillis() {
+        let time = UnixTime::new(1_700_000_000, 999_000);
+        let cuc =
+            CucTime::from_unix_time(&time, FractionalResolution::SixtyNs, LEAP_SECONDS).unwrap();
+        let ns = cuc.to_leap_sec_helper(LEAP_SECONDS).subsec_nanos();
+        assert!(ns.abs_diff(999_000) < 100, "{ns} ns");
+    }
+
+    #[test]
+    fn test_update_from_now_updates_fractions() {
+        let fractions = FractionalPart::new(FractionalResolution::SixtyNs, 0);
+        let mut cuc = CucTime::new_with_fractions(0, fractions).unwrap();
+        cuc.update_from_now(LEAP_SECONDS).unwrap();
+        // One time in 2^24 the fraction of the clock is 0.
+        assert_ne!(cuc.fractions().counter(), 0);
+    }
+
+    #[test]
+    fn test_set_fractional_resolution_updates_the_p_field() {
+        let mut cuc = CucTime::new(1);
+        cuc.set_fractional_resolution(FractionalResolution::FifteenUs);
+        let raw = cuc.to_vec().unwrap();
+        assert_eq!(raw.len(), 1 + 4 + 2);
+        assert_eq!(CucTime::from_bytes(&raw), Ok(cuc));
+    }
+
+    #[test]
+    fn test_add_duration_keeps_the_counter_width() {
+        let cuc =
+            CucTime::new_generic(WidthCounterPair(2, 7), FractionalPart::new_empty()).unwrap();
+        assert_eq!((cuc + Duration::from_secs(1)).counter_width(), 2);
+        let by_ref = &cuc;
+        assert_eq!((by_ref + Duration::from_secs(1)).counter_width(), 2);
+    }
+
+    #[test]
+    fn test_fraction_with_all_bits_set() {
+        let time = UnixTime::new(1_700_000_000, 999_000_000);
+        let cuc =
+            CucTime::from_unix_time(&time, FractionalResolution::FourMs, LEAP_SECONDS).unwrap();
+        assert_eq!(cuc.fractions().counter(), 255);
+        let read = CucTime::from_bytes(&cuc.to_vec().unwrap()).unwrap();
+        let unix_time = read.to_leap_sec_helper(LEAP_SECONDS).unix_time();
+        assert_eq!(unix_time.subsec_millis(), 996);
+    }
+
+    #[test]
+    fn test_half_a_second_stays_half_a_second() {
+        for res in [
+            FractionalResolution::FourMs,
+            FractionalResolution::FifteenUs,
+            FractionalResolution::SixtyNs,
+        ] {
+            let time = UnixTime::new(1_700_000_000, 500_000_000);
+            let cuc = CucTime::from_unix_time(&time, res, LEAP_SECONDS).unwrap();
+            assert_eq!(
+                cuc.to_leap_sec_helper(LEAP_SECONDS).subsec_nanos(),
+                500_000_000
+            );
+        }
+    }
+
+    #[test]
+    fn test_add_duration_carries_whole_fractions() {
+        let half = CucTime::new_with_coarse_fractions(7, 128);
+        let sum = half + Duration::from_millis(500);
+        assert_eq!((sum.counter(), sum.fractions().counter()), (8, 0));
     }
 }

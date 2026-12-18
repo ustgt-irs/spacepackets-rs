@@ -23,6 +23,50 @@ read fields from bytes behind the PDU, like trailing bytes in the buffer or the 
   PDU.
 - `EntityIdTlv::from_bytes` now checks that the buffer contains the full value field.
 
+More readers, writers and creators panicked or gave wrong results. Found by the new fuzz targets
+in `fuzz/` and by mutation testing.
+
+- `CcsdsPacketReader` and `CcsdsZeroCopyWriter` now refuse a packet with a checksum whose data
+  field is shorter than the checksum. `CcsdsZeroCopyWriter::user_data` without a checksum now ends
+  with the packet, not with the buffer.
+- An empty space packet with a checksum now has 8 bytes; the CRC was written over the length field.
+  An empty packet without a checksum no longer underflows its data length.
+- `PusTmReader` now refuses a packet that is shorter than its headers, time stamp and checksum.
+  Both `PusTmZeroCopyWriter` variants refuse a packet whose length field is shorter than the
+  headers.
+- PUS A `PusTmZeroCopyWriter::dest_id` and `set_destination_id` used an offset one byte too far.
+- `update_ccsds_data_len` of the PUS creators no longer panics in a debug build for packets of
+  65536 to 65542 bytes.
+- `TransferFrameReader::from_bytes` now refuses a frame whose length field is shorter than its
+  headers, operational control field and FECF.
+- `FinishedPduReader` now reads its TLVs from the bytes of the PDU only.
+- `EofPdu::from_bytes` now sets the data field length to the fields it keeps.
+- `FilestoreRequestTlv::new` and `FilestoreResponseTlv::new` now count the action code byte, and
+  the response also the message, against the 255 bytes of the value.
+- `NakPduCreator` now checks the scope against 32 bits for a normal file size also without segment
+  requests.
+- `PduHeader::write_to_slice` and `EntityIdTlv::to_tlv` now check the buffer against the whole
+  length they write. `calculate_max_file_seg_len_for_max_packet_len_and_pdu_header` no longer
+  panics for empty segment metadata.
+- `CdsTime::unix_time` before 1970 no longer runs backwards within a day, and carries a
+  submillisecond field of a millisecond and more instead of panicking. `UnixTime + Duration` no
+  longer subtracts before 1970.
+- `CdsTime + Duration` now starts the days again at 0, not at 1.
+- `CdsTime::set_submillis` changes nothing when it refuses a value. `CdsTime::update_from_now` and
+  the conversions between 16 and 24 bits of days now keep the submilliseconds.
+- `ms_of_day` now counts the fraction of a second in milliseconds.
+- `CucTime::from_chrono_date_time` now converts to the CCSDS epoch, as `from_unix_time` does.
+  `from_unix_time` now keeps what is below a millisecond.
+- `CucTime::update_from_now` now updates the fraction. `set_fractional_resolution` now updates the
+  P-field. `CucTime + Duration` now keeps the width of the counter.
+
+## Changed
+
+- The fraction of `CucTime` is now read in units of 2^-8, 2^-16 or 2^-24 seconds, as it is written.
+  It was read in units of 1/255, 1/65535 or 1/16777215 seconds.
+- `Ord` for `UnixTime` now compares seconds and nanoseconds, and takes the nanoseconds of a
+  negative time as going forward, as the conversions to and from `chrono` do.
+
 # [v0.19.0] 2026-10-28
 
 ## Changed

@@ -403,7 +403,7 @@ impl<'app_data> PusTcCreator<'app_data> {
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
         self.sp_header.data_len =
-            self.len_written() as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
+            (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
 
     /// This function calculates and returns the CRC16 for the current packet.

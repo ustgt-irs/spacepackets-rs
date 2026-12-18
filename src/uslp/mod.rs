@@ -722,10 +722,22 @@ impl<'buf> TransferFrameReader<'buf> {
             }
             .into());
         }
-        let data_field_header =
-            TransferFrameDataFieldHeader::from_bytes(&buf[primary_header.len_header()..])?;
-        let data_idx = primary_header.len_header() + data_field_header.len_header();
         let frame_len = primary_header.len_frame();
+        let too_small = |expected| ByteConversionError::FromSliceTooSmall {
+            found: frame_len,
+            expected,
+        };
+        let data_field_header = TransferFrameDataFieldHeader::from_bytes(
+            buf[..frame_len]
+                .get(primary_header.len_header()..)
+                .ok_or(too_small(primary_header.len_header()))?,
+        )?;
+        let data_idx = primary_header.len_header() + data_field_header.len_header();
+        let min_len =
+            data_idx + if has_fecf { 2 } else { 0 } + if primary_header.ocf_flag { 4 } else { 0 };
+        if frame_len < min_len {
+            return Err(too_small(min_len).into());
+        }
         let mut operational_control_field = None;
         let mut data_len = frame_len - data_idx;
         if has_fecf {
@@ -1524,5 +1536,20 @@ mod tests {
         assert_eq!(reader.data(), &[1, 2, 3, 4]);
         assert!(reader.operational_control_field().is_none());
         assert_eq!(reader.len_frame(), 12);
+    }
+
+    #[test]
+    fn test_reader_frame_shorter_than_its_fields() {
+        // A length field of 0: a frame of one byte.
+        let frame = [0xC0, 0, 0, 0, 0, 0, 0, 0xE0, 0, 0];
+        assert!(TransferFrameReader::from_bytes(&frame, false).is_err());
+        assert!(TransferFrameReader::from_bytes(&frame, true).is_err());
+    }
+
+    #[test]
+    fn test_reader_frame_too_short_for_the_control_field() {
+        // 10 bytes: too short for the headers and an operational control field of 4 bytes.
+        let frame = [0xC0, 0, 0, 0, 0, 9, 0x08, 0xE0, 1, 2];
+        assert!(TransferFrameReader::from_bytes(&frame, false).is_err());
     }
 }

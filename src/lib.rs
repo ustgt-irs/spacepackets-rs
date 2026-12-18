@@ -213,7 +213,7 @@ pub const fn ccsds_packet_len_for_user_data_len(
     checksum: Option<ChecksumType>,
 ) -> Option<usize> {
     // Special case: A value of zero is not allowed for the data length field.
-    if data_len == 0 {
+    if data_len == 0 && checksum.is_none() {
         return Some(7);
     }
     let checksum_len = match checksum {
@@ -1194,8 +1194,8 @@ impl CcsdsPacketCreatorCommon {
             + match checksum {
                 Some(ChecksumType::WithCrc16) | Some(ChecksumType::WithCrc16ButIgnored) => 2,
                 None => 0,
-            }
-            - 1) as u16;
+            })
+        .saturating_sub(1) as u16;
         let full_packet_len = match checksum {
             Some(crc_type) => match crc_type {
                 ChecksumType::WithCrc16 | ChecksumType::WithCrc16ButIgnored => {
@@ -1561,6 +1561,20 @@ pub enum CcsdsPacketReadError {
     CrcError,
 }
 
+/// A packet with a checksum needs two bytes for it in the packet data field.
+fn check_room_for_checksum(
+    packet_len: usize,
+    checksum: Option<ChecksumType>,
+) -> Result<(), ByteConversionError> {
+    if checksum.is_some() && packet_len < CCSDS_HEADER_LEN + 2 {
+        return Err(ByteConversionError::FromSliceTooSmall {
+            found: packet_len,
+            expected: CCSDS_HEADER_LEN + 2,
+        });
+    }
+    Ok(())
+}
+
 /// CCSDS packet reader structure.
 ///
 /// This implementation makes one assumption about the passed data: It allows verifying a
@@ -1610,6 +1624,7 @@ impl<'buf> CcsdsPacketReader<'buf> {
             }
             .into());
         }
+        check_room_for_checksum(sp_header.packet_len(), checksum_type)?;
         let checksum = match checksum_type {
             Some(ChecksumType::WithCrc16) => {
                 if CRC_CCITT_FALSE.checksum(&buf[0..sp_header.packet_len()]) != 0 {
@@ -1782,6 +1797,7 @@ impl<'buf> CcsdsZeroCopyWriter<'buf> {
                 expected: sp_header.packet_len(),
             });
         }
+        check_room_for_checksum(sp_header.packet_len(), checksum)?;
         Ok(Self {
             buf,
             packet_len: sp_header.packet_len(),
@@ -1823,7 +1839,7 @@ impl CcsdsZeroCopyWriter<'_> {
     pub fn user_data(&self) -> &[u8] {
         match self.checksum {
             Some(_checksum) => &self.buf[CCSDS_HEADER_LEN..self.packet_len - 2],
-            None => &self.buf[CCSDS_HEADER_LEN..],
+            None => &self.buf[CCSDS_HEADER_LEN..self.packet_len],
         }
     }
 
@@ -1831,7 +1847,7 @@ impl CcsdsZeroCopyWriter<'_> {
     pub fn user_data_mut(&mut self) -> &mut [u8] {
         match self.checksum {
             Some(_checksum) => &mut self.buf[CCSDS_HEADER_LEN..self.packet_len - 2],
-            None => &mut self.buf[CCSDS_HEADER_LEN..],
+            None => &mut self.buf[CCSDS_HEADER_LEN..self.packet_len],
         }
     }
 
@@ -3082,5 +3098,65 @@ pub(crate) mod tests {
         assert_eq!(raw_data, &buf[0..packet_len]);
         assert_eq!(packet_data.len(), data.len() + 2);
         assert_eq!(user_data, &data);
+    }
+
+    /// A space packet with one byte of data, no room for a checksum.
+    const ONE_BYTE_PACKET: [u8; 7] = [0x08, 1, 0xC0, 0, 0, 0, 0xAA];
+
+    #[test]
+    fn test_reader_without_room_for_the_checksum() {
+        let read =
+            CcsdsPacketReader::new(&ONE_BYTE_PACKET, Some(ChecksumType::WithCrc16ButIgnored));
+        assert!(read.map(|p| p.user_data().len()).is_err());
+    }
+
+    #[test]
+    fn test_reader_does_not_take_the_length_field_for_a_checksum() {
+        // A packet of 7 bytes whose CRC over all of them is right: the first byte of the CRC is
+        // the low byte of the length field.
+        let packet = (0..=u16::MAX)
+            .map(|n| [0x08, 1, (n >> 8) as u8, n as u8, 0, 0])
+            .find_map(|h| {
+                let crc = CRC_CCITT_FALSE.checksum(&h[..5]).to_be_bytes();
+                (crc[0] == 0).then(|| [&h[..], &crc[1..]].concat())
+            })
+            .unwrap();
+        let read = CcsdsPacketReader::new_with_checksum(&packet);
+        assert!(read.map(|p| p.user_data().len()).is_err());
+    }
+
+    #[test]
+    fn test_zero_copy_writer_without_room_for_the_checksum() {
+        let mut packet = ONE_BYTE_PACKET;
+        let writer = CcsdsZeroCopyWriter::new(&mut packet, Some(ChecksumType::WithCrc16));
+        assert!(writer.map(|w| w.user_data().len()).is_err());
+    }
+
+    #[test]
+    fn test_zero_copy_writer_user_data_ends_with_the_packet() {
+        let mut buf = [&ONE_BYTE_PACKET[..], &[1, 2, 3]].concat();
+        let mut writer = CcsdsZeroCopyWriter::new(&mut buf, None).unwrap();
+        assert_eq!(writer.user_data(), [0xAA]);
+        assert_eq!(writer.user_data_mut(), [0xAA]);
+    }
+
+    #[test]
+    fn test_empty_packet_with_checksum() {
+        let header = SpHeader::new_from_apid(u11::new(1));
+        let packet = CcsdsPacketCreator::new_tm_with_checksum(header, &[]).unwrap();
+        let raw = packet.to_vec();
+        assert_eq!(raw.len(), 8);
+        let read = CcsdsPacketReader::new_with_checksum(&raw).unwrap();
+        assert!(read.user_data().is_empty());
+    }
+
+    #[test]
+    fn test_empty_packet_without_checksum() {
+        // A packet has at least one byte of data.
+        let header = SpHeader::new_from_apid(u11::new(1));
+        let packet = CcsdsPacketCreator::new(header, PacketType::Tm, &[], None).unwrap();
+        let raw = packet.to_vec();
+        assert_eq!(raw.len(), 7);
+        assert!(CcsdsPacketReader::new(&raw, None).is_ok());
     }
 }

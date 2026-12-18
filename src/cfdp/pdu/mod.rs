@@ -479,14 +479,10 @@ impl PduHeader {
             self.pdu_conf.dest_entity_id.size(),
             "unexpected missmatch of source and destination entity ID length"
         );
-        if buf.len()
-            < FIXED_HEADER_LEN
-                + self.pdu_conf.source_entity_id.size()
-                + self.pdu_conf.transaction_seq_num.size()
-        {
+        if buf.len() < self.header_len() {
             return Err(ByteConversionError::ToSliceTooSmall {
                 found: buf.len(),
-                expected: FIXED_HEADER_LEN,
+                expected: self.header_len(),
             });
         }
         let mut current_idx = 0;
@@ -1175,5 +1171,13 @@ mod tests {
             PduHeader::from_pdu_conf_for_file_directive(CommonPduConfig::default()),
             PduHeader::new_for_file_directive(CommonPduConfig::default(), 0)
         );
+    }
+
+    #[test]
+    fn test_header_write_to_slice_buffer_too_small() {
+        let conf = common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal);
+        let pdu_header = PduHeader::new_for_file_directive(conf, 0);
+        assert_eq!(pdu_header.header_len(), 7);
+        assert!(pdu_header.write_to_slice(&mut [0; 6]).is_err());
     }
 }
