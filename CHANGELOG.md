@@ -109,6 +109,11 @@ packet anyway. They now return an `InvalidPayloadLength` error instead.
 - `NakPduCreator::new`, `new_normal_file_size` and `new_large_file_size` now return the new
   `NakPduCreationError`, which also holds the scope error they returned before.
 - `FileDataPdu` no longer implements `Serialize` and `Deserialize`.
+- `EofPdu::new` and `new_no_error` now take the file size as `u32`. The new
+  `EofPdu::new_large_file_size` takes a `u64` and sets the large file flag. The new
+  `EofPdu::new_generic` takes a `u64`, keeps the file flag of the PDU header and returns the new
+  `FileSizeTooLargeError` if the size does not fit. A file size over 4 bytes with the normal file
+  flag only failed when writing before.
 - `SegmentMetadata::new` takes the metadata as `&[u8]` and `metadata` returns `&[u8]`. Empty
   metadata means no metadata. `Some(&[])` and `None` were written the same, but a read back
   `Some(&[])` did not compare equal.

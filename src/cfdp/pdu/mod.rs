@@ -122,6 +122,20 @@ pub enum PduCreationError {
     InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
 }
 
+/// The file size does not fit into the 4 byte file size field of a PDU with the normal file
+/// flag.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[error("file size {0} too large")]
+pub struct FileSizeTooLargeError(pub u64);
+
+impl From<FileSizeTooLargeError> for PduError {
+    fn from(value: FileSizeTooLargeError) -> Self {
+        Self::FileSizeTooLarge(value.0)
+    }
+}
+
 impl From<PduCreationError> for PduError {
     fn from(value: PduCreationError) -> Self {
         match value {
