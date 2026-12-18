@@ -3,7 +3,7 @@ use crate::ByteConversionError;
 use crate::cfdp::pdu::ack::InvalidAckedDirectiveCodeError;
 use crate::cfdp::pdu::nak::InvalidStartOrEndOfScopeError;
 use crate::cfdp::*;
-use crate::crc::CRC_CCITT_FALSE;
+use crate::crc::PACKET_CRC;
 use crate::util::{UnsignedByteField, UnsignedByteFieldU8};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -584,7 +584,7 @@ impl PduHeader {
             .into());
         }
         if self.pdu_conf.crc_flag == CrcFlag::WithCrc {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&buf[..self.pdu_len()]);
             if digest.finalize() != 0 {
                 return Err(PduError::Checksum(u16::from_be_bytes(
@@ -777,7 +777,7 @@ pub(crate) fn datafield_len_field(
 }
 
 pub(crate) fn add_pdu_crc(buf: &mut [u8], mut current_idx: usize) -> usize {
-    let mut digest = CRC_CCITT_FALSE.digest();
+    let mut digest = PACKET_CRC.digest();
     digest.update(&buf[..current_idx]);
     buf[current_idx..current_idx + 2].copy_from_slice(&digest.finalize().to_be_bytes());
     current_idx += 2;

@@ -3,7 +3,7 @@
 
 use arbitrary_int::{prelude::*, u4, u6};
 
-use crate::{ByteConversionError, crc::CRC_CCITT_FALSE};
+use crate::{ByteConversionError, crc::PACKET_CRC};
 
 /// Only this version is supported by the library
 pub const USLP_VERSION_NUMBER: u8 = 0b1100;
@@ -608,7 +608,7 @@ impl<'data> TransferFrameCreator<'data> {
             current_index += 4;
         }
         if self.has_fecf {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&buf[0..current_index]);
             let crc = digest.finalize();
             buf[current_index..current_index + 2].copy_from_slice(&crc.to_be_bytes());
@@ -720,7 +720,7 @@ impl<'data> TransferFrameCreatorWithReservedData<'data> {
     /// Returns the frame size.
     pub fn finish(self) -> usize {
         if self.has_fecf {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&self.buf[0..self.len_written - 2]);
             let crc = digest.finalize();
             self.buf[self.len_written - 2..self.len_written].copy_from_slice(&crc.to_be_bytes());
@@ -785,7 +785,7 @@ impl<'buf> TransferFrameReader<'buf> {
             ));
         }
         if has_fecf {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&buf[0..frame_len]);
             if digest.finalize() != 0 {
                 return Err(UslpError::ChecksumFailure(u16::from_be_bytes(
@@ -865,6 +865,7 @@ impl<'buf> TransferFrameReader<'buf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crc::CRC_CCITT_FALSE;
 
     fn common_basic_check(buf: &[u8]) {
         assert_eq!(buf[0] >> 4, USLP_VERSION_NUMBER);

@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 # [unreleased]
 
+## Changed
+
+- All packets, PDUs and frames are now written and checked with `crc::PACKET_CRC`. It gives the
+  same CRC-16 as `crc::CRC_CCITT_FALSE`, which is unchanged.
+
+## Added
+
+- `crc-slicing` feature: `crc::PACKET_CRC` takes 16 tables (8 KiB) on 64-bit targets and 4
+  (2 KiB) on others instead of one (512 bytes), and so 16 or 4 bytes per step instead of one. On
+  an x86-64 processor, packets of 1 KiB are written and read 6 to 7 times as fast, and the
+  shortest ones twice as fast.
+- `crc::PACKET_CRC`, `crc::PacketCrc` and `crc::PacketCrcDigest`, the CRC-16 of the packets, PDUs
+  and frames, for callers that add or check it themselves.
+
 # [v0.20.0] 2026-12-18
 
 ## Fixed

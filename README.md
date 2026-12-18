@@ -59,6 +59,9 @@ The library does not use unsafe code. `#![forbid(unsafe_code)]` enforces this.
  - [`portable-atomic`](https://github.com/taiki-e/portable-atomic): Basic support for `portable-atomic`
    crate in addition to the support for core atomic types. This support requires atomic CAS support
    enabled in the portable atomic crate.
+ - `crc-slicing`: Computes the CRC-16 of all packets, PDUs and frames with 16 tables (8 KiB) on
+   64-bit targets and 4 tables (2 KiB) on others, instead of one table (512 bytes). This is about
+   3 to 7 times as fast and gives the same checksums.
 
 # Examples
 
