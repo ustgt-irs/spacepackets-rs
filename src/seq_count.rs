@@ -27,6 +27,10 @@ pub trait SequenceCounter {
     fn increment(&self);
 
     /// Get the current sequence count value and increment the counter by one.
+    ///
+    /// The default implementation calls [Self::get] and then [Self::increment]. A counter that
+    /// can be shared between threads must override it and do both in one atomic step, or two
+    /// threads can get the same value.
     fn get_and_increment(&self) -> Self::Raw {
         let val = self.get();
         self.increment();
@@ -191,6 +195,11 @@ impl SequenceCounter for core::sync::atomic::AtomicU8 {
     }
 
     #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[inline]
     fn set(&self, value: u8) {
         self.store(value, core::sync::atomic::Ordering::Relaxed);
     }
@@ -213,6 +222,11 @@ impl SequenceCounter for core::sync::atomic::AtomicU16 {
     #[inline]
     fn increment(&self) {
         self.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
     }
 
     #[inline]
@@ -241,6 +255,11 @@ impl SequenceCounter for core::sync::atomic::AtomicU32 {
     }
 
     #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[inline]
     fn set(&self, value: u32) {
         self.store(value, core::sync::atomic::Ordering::Relaxed);
     }
@@ -266,6 +285,11 @@ impl SequenceCounter for core::sync::atomic::AtomicU64 {
     }
 
     #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[inline]
     fn set(&self, value: u64) {
         self.store(value, core::sync::atomic::Ordering::Relaxed);
     }
@@ -286,6 +310,11 @@ impl SequenceCounter for portable_atomic::AtomicU8 {
 
     fn increment(&self) {
         self.fetch_add(1, portable_atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, portable_atomic::Ordering::Relaxed)
     }
 
     fn set(&self, value: Self::Raw) {
@@ -310,6 +339,11 @@ impl SequenceCounter for portable_atomic::AtomicU16 {
         self.fetch_add(1, portable_atomic::Ordering::Relaxed);
     }
 
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, portable_atomic::Ordering::Relaxed)
+    }
+
     fn set(&self, value: Self::Raw) {
         self.store(value, portable_atomic::Ordering::Relaxed);
     }
@@ -330,6 +364,11 @@ impl SequenceCounter for portable_atomic::AtomicU32 {
 
     fn increment(&self) {
         self.fetch_add(1, portable_atomic::Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, portable_atomic::Ordering::Relaxed)
     }
 
     fn set(&self, value: Self::Raw) {
@@ -354,6 +393,11 @@ impl SequenceCounter for portable_atomic::AtomicU64 {
         self.fetch_add(1, portable_atomic::Ordering::Relaxed);
     }
 
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        self.fetch_add(1, portable_atomic::Ordering::Relaxed)
+    }
+
     fn set(&self, value: Self::Raw) {
         self.store(value, portable_atomic::Ordering::Relaxed);
     }
@@ -375,6 +419,11 @@ impl<T: SequenceCounter + ?Sized> SequenceCounter for &T {
     #[inline]
     fn increment(&self) {
         (**self).increment()
+    }
+
+    #[inline]
+    fn get_and_increment(&self) -> Self::Raw {
+        (**self).get_and_increment()
     }
 
     fn set(&self, value: Self::Raw) {
@@ -582,6 +631,15 @@ pub mod std_mod {
             }
         }
 
+        fn get_and_increment(&self) -> RawTy {
+            let value = self.inner.get_and_increment();
+            if !self.save_on_drop {
+                // persist (ignore I/O errors here; caller can call `save` explicitly)
+                let _ = self.save();
+            }
+            value
+        }
+
         fn set(&self, value: RawTy) {
             self.inner.set(value);
             if !self.save_on_drop {
@@ -636,11 +694,14 @@ pub mod std_mod {
 mod tests {
     use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64};
     use std::boxed::Box;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::vec::Vec;
 
     use crate::MAX_SEQ_COUNT;
     use crate::seq_count::{
         SequenceCounter, SequenceCounterCcsdsSimple, SequenceCounterSimple,
-        SequenceCounterSyncCustomWrapU8,
+        SequenceCounterSyncCustomWrapU8, SequenceCounterSyncCustomWrapU16,
     };
 
     #[test]
@@ -774,6 +835,80 @@ mod tests {
             sync_u8_counter.increment();
         }
         assert_eq!(sync_u8_counter.get(), 0);
+    }
+
+    /// Takes a number through a generic counter, as code that is handed `&counter` does. This
+    /// goes through the impl for `&T`.
+    fn take_number(counter: impl SequenceCounter) -> u64 {
+        counter.get_and_increment().into()
+    }
+
+    /// Four threads take numbers from one counter at the same time. Each number must be handed
+    /// out once per wrap of the counter, never more often.
+    fn assert_unique_across_threads<C: SequenceCounter + Sync>(counter: &C) {
+        const THREADS: usize = 4;
+        const CALLS_PER_THREAD: usize = 4096;
+        let taken = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..THREADS {
+                s.spawn(|| {
+                    let values: Vec<u64> = (0..CALLS_PER_THREAD)
+                        .map(|_| take_number(counter))
+                        .collect();
+                    taken.lock().unwrap().extend(values);
+                });
+            }
+        });
+        let total = THREADS * CALLS_PER_THREAD;
+        let distinct = (1u128 << counter.max_bit_width()).min(total as u128) as usize;
+        let mut times_taken = HashMap::new();
+        for value in taken.into_inner().unwrap() {
+            *times_taken.entry(value).or_insert(0) += 1;
+        }
+        let handed_out_too_often = times_taken
+            .values()
+            .filter(|&&times| times > total / distinct)
+            .count();
+        assert_eq!(
+            handed_out_too_often,
+            0,
+            "{handed_out_too_often} numbers handed out more than {} times",
+            total / distinct
+        );
+        assert_eq!(times_taken.len(), distinct);
+    }
+
+    #[test]
+    fn test_atomic_counters_unique_across_threads() {
+        assert_unique_across_threads(&AtomicU8::new(0));
+        assert_unique_across_threads(&AtomicU16::new(0));
+        assert_unique_across_threads(&AtomicU32::new(0));
+        assert_unique_across_threads(&AtomicU64::new(0));
+    }
+
+    #[test]
+    #[cfg(feature = "portable-atomic")]
+    fn test_portable_atomic_counters_unique_across_threads() {
+        assert_unique_across_threads(&portable_atomic::AtomicU8::new(0));
+        assert_unique_across_threads(&portable_atomic::AtomicU16::new(0));
+        assert_unique_across_threads(&portable_atomic::AtomicU32::new(0));
+        assert_unique_across_threads(&portable_atomic::AtomicU64::new(0));
+    }
+
+    #[test]
+    fn test_custom_wrap_counter_unique_across_threads() {
+        assert_unique_across_threads(&SequenceCounterSyncCustomWrapU16::new(u16::MAX));
+    }
+
+    #[test]
+    fn test_persistent_counter_unique_across_threads() {
+        let tempdir = tempfile::tempdir().expect("failed to create temp dir");
+        let counter = crate::seq_count::std_mod::SequenceCounterOnFile::new(
+            tempdir.path().join("seq_count.txt"),
+            SequenceCounterSyncCustomWrapU16::new(u16::MAX),
+        )
+        .unwrap();
+        assert_unique_across_threads(&counter);
     }
 
     #[test]
