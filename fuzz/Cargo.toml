@@ -1,0 +1,107 @@
+[package]
+name = "spacepackets-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+default = ["fuzzer"]
+# libFuzzer and the fuzz targets. Without it, the `replay` program builds anywhere, also for Miri.
+fuzzer = ["dep:libfuzzer-sys"]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+arbitrary-int = "2"
+crc = "3.3"
+spacepackets = { path = "..", features = ["timelib"] }
+
+# Not a part of any workspace above this directory.
+[workspace]
+
+[profile.release]
+debug = 1
+# The checks of a debug build, as in the fuzz targets.
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "replay"
+path = "src/replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_packet"
+path = "fuzz_targets/space_packet.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pus_c"
+path = "fuzz_targets/pus_c.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pus_a"
+path = "fuzz_targets/pus_a.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cfdp_pdu"
+path = "fuzz_targets/cfdp_pdu.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cfdp_tlv"
+path = "fuzz_targets/cfdp_tlv.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uslp"
+path = "fuzz_targets/uslp.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "time"
+path = "fuzz_targets/time.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "time_math"
+path = "fuzz_targets/time_math.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "create"
+path = "fuzz_targets/create.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
