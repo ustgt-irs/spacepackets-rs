@@ -190,12 +190,6 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
         if let Some(ref segment_requests) = segment_requests {
             match segment_requests {
                 SegmentRequests::U32Pairs(_) => {
-                    if start_of_scope > u32::MAX as u64 || end_of_scope > u32::MAX as u64 {
-                        return Err(InvalidStartOrEndOfScopeError((
-                            start_of_scope,
-                            end_of_scope,
-                        )));
-                    }
                     pdu_header.pdu_conf.file_flag = LargeFileFlag::Normal;
                 }
                 SegmentRequests::U64Pairs(_) => {
@@ -203,6 +197,14 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
                 }
             }
         };
+        if pdu_header.pdu_conf.file_flag == LargeFileFlag::Normal
+            && (start_of_scope > u32::MAX as u64 || end_of_scope > u32::MAX as u64)
+        {
+            return Err(InvalidStartOrEndOfScopeError((
+                start_of_scope,
+                end_of_scope,
+            )));
+        }
         let mut nak_pdu = Self {
             pdu_header,
             start_of_scope,
@@ -1428,5 +1430,12 @@ mod tests {
                 expected: 24
             })
         );
+    }
+
+    #[test]
+    fn test_scope_beyond_32_bits_for_normal_file_size() {
+        let conf = common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal);
+        let pdu_header = PduHeader::new_for_file_directive(conf, 0);
+        assert!(NakPduCreator::new_no_segment_requests(pdu_header, 0, 1 << 32).is_err());
     }
 }

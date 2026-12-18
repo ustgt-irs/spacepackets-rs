@@ -135,13 +135,16 @@ impl EofPdu {
                 &buf[current_idx..full_len_without_crc],
             )?);
         }
-        Ok(Self {
+        let mut eof_pdu = Self {
             pdu_header,
             condition_code,
             file_checksum,
             file_size,
             fault_location,
-        })
+        };
+        // Bytes behind the known fields are not kept, so they do not count for the length.
+        eof_pdu.pdu_header.pdu_datafield_len = eof_pdu.calc_pdu_datafield_len() as u16;
+        Ok(eof_pdu)
     }
 
     /// Write [Self] to the provided buffer and returns the written size.
@@ -451,5 +454,13 @@ mod tests {
                 }
             ))
         );
+    }
+
+    #[test]
+    fn test_read_with_bytes_behind_the_fields_and_write_again() {
+        // The data field states 12 bytes: 9 bytes of fields and 3 more.
+        let buf = [0x20, 0, 12, 0, 1, 0, 2, 4, 0, 1, 2, 3, 4, 0, 0, 0, 9, 0, 0];
+        let eof = EofPdu::from_bytes(&buf).unwrap();
+        assert_eq!(EofPdu::from_bytes(&eof.to_vec().unwrap()), Ok(eof));
     }
 }

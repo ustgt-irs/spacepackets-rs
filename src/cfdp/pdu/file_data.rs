@@ -513,7 +513,7 @@ pub fn calculate_max_file_seg_len_for_max_packet_len_and_pdu_header(
 ) -> usize {
     let mut subtract = pdu_header.header_len();
     if let Some(segment_metadata) = segment_metadata {
-        subtract += 1 + segment_metadata.metadata().unwrap().len();
+        subtract += segment_metadata.len_written();
     }
     if pdu_header.common_pdu_conf().file_flag == LargeFileFlag::Large {
         subtract += 8;
@@ -921,5 +921,20 @@ mod tests {
     fn file_data_segment_metadata_without_offset() {
         let data_without_offset = &[0x30, 0, 5, 8, 1, 0, 2, 4, 0, 0, 0, 0];
         assert!(FileDataPdu::from_bytes(data_without_offset).is_err());
+    }
+
+    #[test]
+    fn test_max_file_segment_len_with_empty_segment_metadata() {
+        let conf =
+            CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
+        let pdu_header = PduHeader::new_for_file_data_default(conf, 0);
+        let metadata = SegmentMetadata::new(RecordContinuationState::StartAndEnd, None).unwrap();
+        let len = calculate_max_file_seg_len_for_max_packet_len_and_pdu_header(
+            &pdu_header,
+            100,
+            Some(&metadata),
+        );
+        // The header, the segment metadata and the offset.
+        assert_eq!(len, 100 - 7 - 1 - 4);
     }
 }

@@ -401,7 +401,7 @@ impl<'buf> FinishedPduReader<'buf> {
         let start_of_fs_responses = current_idx;
         // There are leftover filestore response(s) and/or a fault location field.
         while current_idx < full_len_without_crc {
-            let next_tlv = Tlv::from_bytes(&buf[current_idx..])?;
+            let next_tlv = Tlv::from_bytes(&buf[current_idx..full_len_without_crc])?;
             match next_tlv.tlv_type_field() {
                 TlvTypeField::Standard(tlv_type) => {
                     if tlv_type == TlvType::FilestoreResponse {
@@ -414,7 +414,9 @@ impl<'buf> FinishedPduReader<'buf> {
                         if current_idx > start_of_fs_responses {
                             fs_responses = &buf[start_of_fs_responses..current_idx];
                         }
-                        fault_location = Some(EntityIdTlv::from_bytes(&buf[current_idx..])?);
+                        fault_location = Some(EntityIdTlv::from_bytes(
+                            &buf[current_idx..full_len_without_crc],
+                        )?);
                         current_idx += fault_location.as_ref().unwrap().len_full();
                         // This is considered a configuration error: The entity ID has to be the
                         // last TLV, everything else would break the whole handling of the packet
@@ -781,5 +783,13 @@ mod tests {
         let finished_pdu_vec = finished_pdu.to_vec().unwrap();
         let finished_pdu_deserialized = FinishedPduReader::from_bytes(&finished_pdu_vec).unwrap();
         assert_eq!(finished_pdu_deserialized, finished_pdu);
+    }
+
+    #[test]
+    fn test_reader_last_tlv_ends_behind_the_pdu() {
+        // The last TLV states one byte of value, which is behind the PDU.
+        let buf = [0x28, 0, 4, 0, 1, 0, 2, 5, 0x20, 1, 1, 0];
+        assert!(FinishedPduReader::from_bytes(&buf[..11]).is_err());
+        assert!(FinishedPduReader::from_bytes(&buf).is_err());
     }
 }

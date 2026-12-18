@@ -555,7 +555,12 @@ impl EntityIdTlv {
 
     /// Convert to a generic [Tlv], which also erases the programmatic type information.
     pub fn to_tlv(self, buf: &mut [u8]) -> Result<Tlv<'_>, ByteConversionError> {
-        Self::len_check(buf)?;
+        if buf.len() < self.len_full() {
+            return Err(ByteConversionError::ToSliceTooSmall {
+                found: buf.len(),
+                expected: self.len_full(),
+            });
+        }
         self.entity_id
             .write_to_slice_be(&mut buf[2..2 + self.entity_id.size()])?;
         // Can't fail.
@@ -791,7 +796,8 @@ impl<'first_name, 'second_name> FilestoreRequestTlv<'first_name, 'second_name> {
         first_name: Lv<'first_name>,
         second_name: Option<Lv<'second_name>>,
     ) -> Result<Self, TlvLvError> {
-        let mut base_value_len = first_name.len_full();
+        // The action code and the status code take one byte.
+        let mut base_value_len = 1 + first_name.len_full();
         if fs_request_has_second_filename(action_code) {
             if second_name.is_none() {
                 return Err(TlvLvError::SecondNameMissing);
@@ -983,7 +989,8 @@ impl<'first_name, 'second_name, 'fs_msg> FilestoreResponseTlv<'first_name, 'seco
         second_name: Option<Lv<'second_name>>,
         filestore_message: Lv<'fs_msg>,
     ) -> Result<Self, TlvLvError> {
-        let mut base_value_len = first_name.len_full();
+        // The action code and the status code take one byte.
+        let mut base_value_len = 1 + first_name.len_full() + filestore_message.len_full();
         if Self::has_second_filename(action_code) {
             if second_name.is_none() {
                 return Err(TlvLvError::SecondNameMissing);
@@ -1790,5 +1797,39 @@ mod tests {
         let tlv_res = tlv_res.unwrap();
         let tlv_owned_from_conversion: TlvOwned = tlv_res.into();
         assert_eq!(tlv_res.to_vec(), tlv_owned_from_conversion.to_vec());
+    }
+
+    #[test]
+    fn test_filestore_request_value_too_long_for_the_length_field() {
+        // The value has the action code, the length of the name and the name: 1 + 1 + 254 bytes.
+        let name = [b'n'; 254];
+        assert!(FilestoreRequestTlv::new_create_file(Lv::new(&name).unwrap()).is_err());
+        let request = FilestoreRequestTlv::new_create_file(Lv::new(&name[..253]).unwrap()).unwrap();
+        assert_eq!(
+            FilestoreRequestTlv::from_bytes(&request.to_vec()),
+            Ok(request)
+        );
+    }
+
+    #[test]
+    fn test_filestore_response_value_too_long_for_the_length_field() {
+        // The value has the action and status code, the name and the message: 1 + 2 + 1 + 252.
+        let action = FilestoreActionCode::CreateFile;
+        let name = Lv::new(b"a").unwrap();
+        let message = [b'm'; 252];
+        let response = |message| FilestoreResponseTlv::new(action, 0, name, None, message);
+        assert!(response(Lv::new(&message).unwrap()).is_err());
+        let response = response(Lv::new(&message[..251]).unwrap()).unwrap();
+        assert_eq!(
+            FilestoreResponseTlv::from_bytes(&response.to_vec()),
+            Ok(response)
+        );
+    }
+
+    #[test]
+    fn test_entity_id_to_tlv_buffer_too_small() {
+        let tlv = EntityIdTlv::new(UnsignedByteField::new(4, 1));
+        assert!(tlv.to_tlv(&mut [0; 5]).is_err());
+        assert!(tlv.to_tlv(&mut [0; 6]).is_ok());
     }
 }
