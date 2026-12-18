@@ -35,6 +35,9 @@ in `fuzz/` and by mutation testing.
   Both `PusTmZeroCopyWriter` variants refuse a packet whose length field is shorter than the
   headers.
 - PUS A `PusTmZeroCopyWriter::dest_id` and `set_destination_id` used an offset one byte too far.
+- PUS A `PusTmCreator::append_to_vec` and `PusTmCreatorWithReservedSourceData::new` left the
+  destination ID, the message counter and the spare bytes out of the packet length. This gave a
+  wrong CRC and length, and the reserved writer could panic for a buffer which was too small.
 - `update_ccsds_data_len` of the PUS creators no longer panics in a debug build for packets of
   65536 to 65542 bytes.
 - `TransferFrameReader::from_bytes` now refuses a frame whose length field is shorter than its
