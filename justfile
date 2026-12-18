@@ -1,7 +1,9 @@
 all: check build clippy embedded test check-fmt docs coverage
 
+# The fuzz crate is its own workspace, so it needs its own calls.
 clippy:
   cargo clippy -- -D warnings
+  cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 
 fmt:
   cargo fmt --all
@@ -11,6 +13,7 @@ check-fmt:
 
 check:
   cargo check --all-features
+  cargo check --manifest-path fuzz/Cargo.toml --all-targets
 
 embedded:
   cargo build --target thumbv7em-none-eabihf --no-default-features

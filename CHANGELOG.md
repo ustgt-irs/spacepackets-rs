@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 # [unreleased]
 
+# [v0.20.0] 2026-12-18
+
 ## Fixed
 
 Several CFDP PDU readers panicked on malformed input instead of returning an error. They also
@@ -890,7 +892,8 @@ The timestamp of `PusTm` is now optional. See Added and Changed section for deta
 Initial release with CCSDS Space Packet Primary Header implementation and basic PUS TC and TM
 implementations.
 
-[unreleased]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.19.0...HEAD
+[unreleased]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.20.0...HEAD
+[v0.20.0]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.19.0...v0.20.0
 [v0.19.0]: https://github.com/ustgt-irs/spacepackets-rs/releases/tag/v0.19.0
 [v0.18.0]: https://egit.irs.uni-stuttgart.de/rust/spacepackets/compare/v0.17.0...v0.18.0
 [v0.17.0]: https://egit.irs.uni-stuttgart.de/rust/spacepackets/compare/v0.16.1...v0.17.0

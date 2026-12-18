@@ -82,4 +82,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -- -D warnings
+        with:
+          workspaces: |
+            .
+            fuzz
+      - uses: taiki-e/install-action@just
+      - run: just clippy
