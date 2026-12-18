@@ -29,6 +29,8 @@
 //! operators of the time types. Their documentation states this, and most of them have a checked
 //! variant.
 //!
+//! The library does not use unsafe code. `#![forbid(unsafe_code)]` enforces this.
+//!
 //! ## Features
 //!
 //! `spacepackets` supports various runtime environments and is also suitable for `no_std` environments.

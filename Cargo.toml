@@ -1,6 +1,6 @@
 [package]
 name = "spacepackets"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Generic implementations for various CCSDS and ECSS packet standards"
