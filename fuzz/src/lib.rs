@@ -399,7 +399,7 @@ pub fn cfdp_tlv(data: &[u8]) {
         let _ = lv.value_as_str();
         let mut written = vec![0; lv.len_full()];
         lv.write_to_slice(&mut written).unwrap();
-        written_reads_the_same(&lv, &written, |b| Lv::from_bytes(b));
+        written_reads_the_same(&lv, &written, Lv::from_bytes);
     }
     let [_, len, ..] = *data else {
         return;
@@ -488,7 +488,10 @@ pub fn time(data: &[u8]) {
         );
         use_time(&time);
         assert_eq!(time.partial_cmp(&time), Some(std::cmp::Ordering::Equal));
-        assert!(time == time);
+        // The time types implement PartialEq by hand, which must be reflexive.
+        #[allow(clippy::eq_op)]
+        let equal = time == time;
+        assert!(equal);
     }
     if let Ok(time) = cds::CdsTime::from_bytes_with_u24_days(data) {
         written_reads_the_same(
@@ -497,7 +500,10 @@ pub fn time(data: &[u8]) {
             cds::CdsTime::from_bytes_with_u24_days,
         );
         use_time(&time);
-        assert!(time == time);
+        // The time types implement PartialEq by hand, which must be reflexive.
+        #[allow(clippy::eq_op)]
+        let equal = time == time;
+        assert!(equal);
     }
     if let Ok(time) = cuc::CucTime::from_bytes(data) {
         written_reads_the_same(

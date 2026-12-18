@@ -57,7 +57,7 @@ const MAX_SPACE_PACKET_LEN: usize = 6 + 65_536;
 const MAX_PDU_DATAFIELD_LEN: usize = u16::MAX as usize;
 
 fn datafield_len(pdu: &impl CfdpPdu) -> usize {
-    usize::from(pdu.pdu_header().pdu_datafield_len())
+    pdu.pdu_header().pdu_datafield_len()
 }
 
 /// The frame length field holds the frame length minus one.
