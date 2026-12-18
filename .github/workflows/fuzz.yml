@@ -1,0 +1,58 @@
+name: fuzz
+on:
+  schedule:
+    # Mondays and Thursdays, 03:00 UTC.
+    - cron: "0 3 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Fuzzing time per target in seconds"
+        default: "600"
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      # A failure in one target should not stop the others.
+      fail-fast: false
+      matrix:
+        target:
+          - space_packet
+          - pus_c
+          - pus_a
+          - cfdp_pdu
+          - cfdp_tlv
+          - uslp
+          - time
+          - time_math
+          - creators
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # The corpus is not in the repository. Each run starts from the corpus of the last one.
+      - uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        run: >
+          cargo fuzz run --sanitizer none ${{ matrix.target }} --
+          -max_total_time=${{ inputs.seconds || '600' }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
