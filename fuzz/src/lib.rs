@@ -245,6 +245,9 @@ pub fn pus_a(data: &[u8]) {
     };
     read_both(data, len, read_tc(false));
     read_both(data, len, read_tm(false));
+    if let Ok(tm) = tm_pus_a::PusTmReader::new_no_crc_check(data, &params) {
+        write_pus_a_tm(&tm);
+    }
     if let Some(data) = with_crc(data, 6, len) {
         read_both(&data, len, read_tc(true));
         read_both(&data, len, read_tm(true));
@@ -263,6 +266,41 @@ pub fn pus_a(data: &[u8]) {
             assert_eq!(tm.sec_header.dest_id, dest_id);
         }
     }
+}
+
+/// Writes a read PUS A telemetry packet again, through each of the writers. They must agree.
+fn write_pus_a_tm(tm: &tm_pus_a::PusTmReader) {
+    let source_data = tm.source_data();
+    let Ok(creator) = tm_pus_a::PusTmCreator::new(tm.sp_header, tm.sec_header, source_data, true)
+    else {
+        return;
+    };
+    let written = creator.to_vec().unwrap();
+    assert_eq!(written.len(), creator.len_written());
+    let mut appended = vec![0xaa];
+    assert_eq!(creator.append_to_vec(&mut appended).unwrap(), written.len());
+    assert_eq!(appended[1..], written);
+    let mut buf = vec![0; written.len()];
+    let mut writer = tm_pus_a::PusTmCreatorWithReservedSourceData::new(
+        &mut buf,
+        tm.sp_header,
+        tm.sec_header,
+        source_data.len(),
+    )
+    .unwrap();
+    writer.source_data_mut().copy_from_slice(source_data);
+    assert_eq!(writer.finalize(), written.len());
+    assert_eq!(buf, written);
+    let mut too_small = vec![0; written.len() - 1];
+    assert!(
+        tm_pus_a::PusTmCreatorWithReservedSourceData::new(
+            &mut too_small,
+            tm.sp_header,
+            tm.sec_header,
+            source_data.len(),
+        )
+        .is_err()
+    );
 }
 
 /// Checks one kind of PDU against `data`, whose PDU takes `len` bytes.

@@ -586,8 +586,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     #[cfg(feature = "alloc")]
     pub fn append_to_vec(&self, vec: &mut Vec<u8>) -> Result<usize, PusError> {
         let sph_zc = crate::zc::SpHeader::from(self.sp_header);
-        let mut appended_len = PUS_TM_MIN_LEN_WITHOUT_SOURCE_DATA + self.sec_header.timestamp.len();
-        appended_len += self.source_data.len();
+        let appended_len = self.len_written();
         let start_idx = vec.len();
         vec.extend_from_slice(sph_zc.as_bytes());
         vec.extend_from_slice(&self.sec_header.to_vec());
@@ -749,8 +748,7 @@ impl<'buf> PusTmCreatorWithReservedSourceData<'buf> {
     ) -> Result<Self, CcsdsPacketCreationError> {
         sp_header.set_packet_type(PacketType::Tm);
         sp_header.set_sec_header_flag();
-        let len_written =
-            PUS_TM_MIN_LEN_WITHOUT_SOURCE_DATA + sec_header.timestamp.len() + src_data_len;
+        let len_written = CCSDS_HEADER_LEN + sec_header.written_len() + src_data_len + 2;
         sp_header.data_len = crate::data_len_field(len_written, src_data_len)?;
         if len_written > buf.len() {
             return Err(ByteConversionError::ToSliceTooSmall {
@@ -2241,5 +2239,52 @@ mod tests {
         assert_eq!(pus_tm.sec_header().dest_id, None);
         assert_eq!(pus_tm.sec_header().msg_counter, None);
         assert_eq!(pus_tm.write_to_slice(&mut buf).unwrap(), max_len);
+    }
+
+    fn sec_header_with_all_fields() -> PusTmSecondaryHeader<'static> {
+        PusTmSecondaryHeader::new(
+            17,
+            2,
+            Some(5),
+            Some(UnsignedByteFieldU16::new(0x1234).into()),
+            &[1, 2, 3],
+            1,
+        )
+    }
+
+    #[test]
+    fn test_append_to_vec_with_all_sec_header_fields() {
+        let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
+        let pus_tm = PusTmCreator::new(sph, sec_header_with_all_fields(), &[9, 9], true).unwrap();
+        let mut vec = Vec::new();
+        assert_eq!(
+            pus_tm.append_to_vec(&mut vec).unwrap(),
+            pus_tm.len_written()
+        );
+        assert_eq!(vec, pus_tm.to_vec().unwrap());
+    }
+
+    #[test]
+    fn test_reserved_source_data_with_all_sec_header_fields() {
+        let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
+        let sec_header = sec_header_with_all_fields();
+        let pus_tm = PusTmCreator::new(sph, sec_header, &[9, 9], true).unwrap();
+        let mut buf = alloc::vec![0; pus_tm.len_written()];
+        let mut writer =
+            PusTmCreatorWithReservedSourceData::new(&mut buf, sph, sec_header, 2).unwrap();
+        writer.source_data_mut().copy_from_slice(&[9, 9]);
+        assert_eq!(writer.finalize(), pus_tm.len_written());
+        assert_eq!(buf, pus_tm.to_vec().unwrap());
+
+        let mut too_small = alloc::vec![0; pus_tm.len_written() - 1];
+        assert_eq!(
+            PusTmCreatorWithReservedSourceData::new(&mut too_small, sph, sec_header, 2)
+                .err()
+                .unwrap(),
+            CcsdsPacketCreationError::ByteConversion(ByteConversionError::ToSliceTooSmall {
+                found: pus_tm.len_written() - 1,
+                expected: pus_tm.len_written(),
+            })
+        );
     }
 }
