@@ -29,22 +29,23 @@ pub enum RecordContinuationState {
 }
 
 /// Segment metadata structure.
+///
+/// Empty metadata means that there is no metadata. The written length field can not tell them
+/// apart.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SegmentMetadata<'seg_meta> {
     record_continuation_state: RecordContinuationState,
-    metadata: Option<&'seg_meta [u8]>,
+    metadata: &'seg_meta [u8],
 }
 
 impl<'seg_meta> SegmentMetadata<'seg_meta> {
-    /// Constructor.
+    /// Constructor. The metadata can have up to 63 bytes.
     pub fn new(
         record_continuation_state: RecordContinuationState,
-        metadata: Option<&'seg_meta [u8]>,
+        metadata: &'seg_meta [u8],
     ) -> Option<Self> {
-        if let Some(metadata) = metadata
-            && metadata.len() > 2_usize.pow(6) - 1
-        {
+        if metadata.len() > 2_usize.pow(6) - 1 {
             return None;
         }
         Some(Self {
@@ -61,15 +62,14 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
 
     /// Raw metadata slice.
     #[inline]
-    pub fn metadata(&self) -> Option<&'seg_meta [u8]> {
+    pub fn metadata(&self) -> &'seg_meta [u8] {
         self.metadata
     }
 
     /// Length of the written segment metadata structure.
     #[inline]
     pub fn len_written(&self) -> usize {
-        // Map empty metadata to 0 and slice to its length.
-        1 + self.metadata.map_or(0, |meta| meta.len())
+        1 + self.metadata.len()
     }
 
     pub(crate) fn write_to_slice(&self, buf: &mut [u8]) -> Result<usize, ByteConversionError> {
@@ -79,11 +79,8 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
                 expected: self.len_written(),
             });
         }
-        buf[0] = ((self.record_continuation_state as u8) << 6)
-            | self.metadata.map_or(0, |meta| meta.len() as u8);
-        if let Some(metadata) = self.metadata {
-            buf[1..1 + metadata.len()].copy_from_slice(metadata)
-        }
+        buf[0] = ((self.record_continuation_state as u8) << 6) | self.metadata.len() as u8;
+        buf[1..self.len_written()].copy_from_slice(self.metadata);
         Ok(self.len_written())
     }
 
@@ -94,7 +91,6 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
                 expected: 2,
             });
         }
-        let mut metadata = None;
         let seg_metadata_len = (buf[0] & 0b111111) as usize;
         if buf.len() < 1 + seg_metadata_len {
             return Err(ByteConversionError::FromSliceTooSmall {
@@ -102,14 +98,11 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
                 expected: 1 + seg_metadata_len,
             });
         }
-        if seg_metadata_len > 0 {
-            metadata = Some(&buf[1..1 + seg_metadata_len]);
-        }
         Ok(Self {
             // Can't fail, only 2 bits
             record_continuation_state: RecordContinuationState::try_from((buf[0] >> 6) & 0b11)
                 .unwrap(),
-            metadata,
+            metadata: &buf[1..1 + seg_metadata_len],
         })
     }
 }
@@ -665,8 +658,7 @@ mod tests {
         let file_data: [u8; 4] = [1, 2, 3, 4];
         let seg_metadata: [u8; 4] = [4, 3, 2, 1];
         let segment_meta =
-            SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&seg_metadata))
-                .unwrap();
+            SegmentMetadata::new(RecordContinuationState::StartAndEnd, &seg_metadata).unwrap();
         let fd_pdu =
             FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data).unwrap();
         assert!(fd_pdu.segment_metadata().is_some());
@@ -728,8 +720,7 @@ mod tests {
         let file_data: [u8; 4] = [1, 2, 3, 4];
         let seg_metadata: [u8; 4] = [4, 3, 2, 1];
         let segment_meta =
-            SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&seg_metadata))
-                .unwrap();
+            SegmentMetadata::new(RecordContinuationState::StartAndEnd, &seg_metadata).unwrap();
         let fd_pdu =
             FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data).unwrap();
         let mut buf: [u8; 32] = [0; 32];
@@ -906,7 +897,7 @@ mod tests {
         let conf =
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
         let pdu_header = PduHeader::new_for_file_data_default(conf, 0);
-        let metadata = SegmentMetadata::new(RecordContinuationState::StartAndEnd, None).unwrap();
+        let metadata = SegmentMetadata::new(RecordContinuationState::StartAndEnd, &[]).unwrap();
         let len = calculate_max_file_seg_len_for_max_packet_len_and_pdu_header(
             &pdu_header,
             100,
@@ -949,7 +940,7 @@ mod tests {
         );
         let metadata = [0; 63];
         let seg_metadata =
-            SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&metadata)).unwrap();
+            SegmentMetadata::new(RecordContinuationState::StartAndEnd, &metadata).unwrap();
         FileDataPduCreatorWithReservedDatafield::new_with_seg_metadata(
             pdu_header,
             seg_metadata,
@@ -985,5 +976,18 @@ mod tests {
             FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap_err(),
             crate::InvalidPayloadLengthError(usize::from(u16::MAX) + 1)
         );
+    }
+
+    #[test]
+    fn test_fd_pdu_empty_seg_metadata_roundtrip() {
+        let pdu_header = PduHeader::new_for_file_data_default(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let metadata = SegmentMetadata::new(RecordContinuationState::StartAndEnd, &[]).unwrap();
+        let fd_pdu =
+            FileDataPdu::new_with_seg_metadata(pdu_header, metadata, 10, &[1, 2, 3]).unwrap();
+        let written = fd_pdu.to_vec().unwrap();
+        assert_eq!(FileDataPdu::from_bytes(&written).unwrap(), fd_pdu);
     }
 }

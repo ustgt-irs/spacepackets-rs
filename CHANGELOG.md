@@ -106,6 +106,9 @@ packet anyway. They now return an `InvalidPayloadLength` error instead.
 - `NakPduCreator::new`, `new_normal_file_size` and `new_large_file_size` now return the new
   `NakPduCreationError`, which also holds the scope error they returned before.
 - `FileDataPdu` no longer implements `Serialize` and `Deserialize`.
+- `SegmentMetadata::new` takes the metadata as `&[u8]` and `metadata` returns `&[u8]`. Empty
+  metadata means no metadata. `Some(&[])` and `None` were written the same, but a read back
+  `Some(&[])` did not compare equal.
 - `TransferFrameCreator::new` now returns `Result<Self, InvalidPayloadLengthError>`.
   `PrimaryHeader::set_frame_len` now returns `Result<(), InvalidFrameLengthError>`.
 - `InvalidPayloadLengthError` now implements `Copy`, `Clone`, `PartialEq` and `Eq`, and has a

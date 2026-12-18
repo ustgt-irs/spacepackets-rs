@@ -132,9 +132,9 @@ pub fn creators(data: &[u8]) {
             // CFDP file data PDU, with or without segment metadata of 0 to 69 bytes.
             let header = pdu_header(&mut data);
             let metadata = vec![3; usize::from(data.byte() % 70)];
-            let metadata = data.bool().then(|| {
-                SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&metadata))
-            });
+            let metadata = data
+                .bool()
+                .then(|| SegmentMetadata::new(RecordContinuationState::StartAndEnd, &metadata));
             let Some(metadata) = metadata.map_or(Some(None), |m| m.map(Some)) else {
                 return;
             };
