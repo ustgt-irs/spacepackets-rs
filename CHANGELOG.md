@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
   shortest ones twice as fast.
 - `crc::PACKET_CRC`, `crc::PacketCrc` and `crc::PacketCrcDigest`, the CRC-16 of the packets, PDUs
   and frames, for callers that add or check it themselves.
+- Throughput benchmarks in `bench/`.
 
 # [v0.20.0] 2026-12-18
 

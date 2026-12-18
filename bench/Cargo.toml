@@ -1,0 +1,34 @@
+[package]
+name = "spacepackets-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throughput benchmarks of spacepackets, apart so that criterion is no dev-dependency of it"
+
+[features]
+# spacepackets' CRC by 16 or 4 tables instead of one.
+crc-slicing = ["spacepackets/crc-slicing"]
+
+[dependencies]
+spacepackets = { path = ".." }
+
+[dev-dependencies]
+arbitrary-int = "2"
+criterion = { version = "0.8", features = ["html_reports"] }
+
+# Only for cargo, which wants a library or a program: no benchmarks of its own.
+[lib]
+bench = false
+test = false
+doc = false
+
+[[bench]]
+name = "throughput"
+harness = false
+
+# Not a part of any workspace above this directory.
+[workspace]
+
+# Symbols for `perf record` on the benchmarks (`just bench-profile`).
+[profile.bench]
+debug = true
