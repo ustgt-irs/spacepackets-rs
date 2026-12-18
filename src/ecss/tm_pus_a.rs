@@ -447,7 +447,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
         self.sp_header.data_len =
-            self.len_written() as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
+            (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
 
     /// This function should be called before the TM packet is serialized if
@@ -1069,13 +1069,14 @@ impl<'raw> PusTmZeroCopyWriter<'raw> {
         sec_header_params: &SecondaryHeaderParameters,
     ) -> Option<Self> {
         let raw_tm_len = raw_tm.len();
-        if raw_tm_len
-            < CCSDS_HEADER_LEN + PUS_TM_MIN_SEC_HEADER_LEN + sec_header_params.timestamp_len
-        {
+        let min_len = CCSDS_HEADER_LEN
+            + PusTmSecondaryHeader::len_for_params(sec_header_params)
+            + size_of::<CrcType>();
+        if raw_tm_len < min_len {
             return None;
         }
         let sp_header = crate::zc::SpHeader::read_from_bytes(&raw_tm[0..CCSDS_HEADER_LEN]).unwrap();
-        if raw_tm_len < sp_header.packet_len() {
+        if raw_tm_len < sp_header.packet_len() || sp_header.packet_len() < min_len {
             return None;
         }
         let writer = Self {
@@ -1101,7 +1102,7 @@ impl<'raw> PusTmZeroCopyWriter<'raw> {
         if self.sec_header_params.opt_dest_id_len.is_none() {
             return Ok(None);
         }
-        let mut base_idx = 10;
+        let mut base_idx = 9;
         if self.sec_header_params.has_msg_counter {
             base_idx += 1;
         }
@@ -1158,7 +1159,7 @@ impl<'raw> PusTmZeroCopyWriter<'raw> {
         if dest_id.size() != dest_id_len {
             return Err(DestIdOperationError::InvalidFieldLen);
         }
-        let mut base_idx = 10;
+        let mut base_idx = 9;
         if self.sec_header_params.has_msg_counter {
             base_idx += 1;
         }
@@ -2123,5 +2124,42 @@ mod tests {
         };
         assert_eq!(timestamp, dummy_timestamp());
         assert_eq!(source_data, &src_data);
+    }
+
+    #[test]
+    fn test_zero_copy_writer_length_field_shorter_than_the_headers() {
+        let params = SecondaryHeaderParameters {
+            timestamp_len: 0,
+            has_msg_counter: true,
+            opt_dest_id_len: None,
+            spare_bytes: 0,
+        };
+        let mut buf = [0x08, 1, 0xC0, 0, 0, 0, 0x10, 0, 0];
+        let writer = PusTmZeroCopyWriter::new(&mut buf, &params);
+        assert!(writer.is_none_or(|w| w.msg_counter().is_none()));
+    }
+
+    #[test]
+    fn test_zero_copy_writer_sets_the_destination_id_the_reader_reads() {
+        for has_msg_counter in [false, true] {
+            let params = SecondaryHeaderParameters {
+                timestamp_len: 0,
+                has_msg_counter,
+                opt_dest_id_len: Some(2),
+                spare_bytes: 0,
+            };
+            let mut buf = alloc::vec![0x08, 1, 0xC0, 0, 0, 8, 0x10, 17, 2];
+            buf.extend(has_msg_counter.then_some(0x55));
+            buf.extend([0, 0, 0xAA, 0xBB]);
+            buf.resize(15, 0);
+            let mut writer = PusTmZeroCopyWriter::new(&mut buf, &params).unwrap();
+            let id = UnsignedByteField::from(UnsignedByteFieldU16::new(0x1234));
+            writer.set_destination_id(id).unwrap();
+            assert_eq!(writer.dest_id(), Ok(Some(id)));
+            writer.finish();
+            let tm = PusTmReader::new(&buf, &params).unwrap();
+            assert_eq!(tm.sec_header.dest_id, Some(id));
+            assert_eq!(tm.source_data()[0], 0xAA);
+        }
     }
 }

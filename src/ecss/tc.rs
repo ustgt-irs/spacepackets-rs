@@ -409,7 +409,7 @@ impl<'app_data> PusTcCreator<'app_data> {
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
         self.sp_header.data_len =
-            self.len_written() as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
+            (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
 
     /// This function calculates and returns the CRC16 for the current packet.
@@ -1775,5 +1775,20 @@ mod tests {
         assert_eq!(tc.packet_type(), PacketType::Tc);
         assert_eq!(tc.service_type_id(), 17);
         assert_eq!(tc.message_subtype_id(), 1);
+    }
+
+    #[test]
+    fn test_packets_whose_length_does_not_fit_into_16_bits() {
+        // A packet of 65536 to 65542 bytes states a length of 65529 to 65535 in its header.
+        let header = SpHeader::new_from_apid(u11::new(1));
+        let id = MessageTypeId::new(17, 1);
+        let empty = PusTcCreator::new_simple(header, id, &[], CreatorConfig::default());
+        for len in [65536, 65542] {
+            let app_data = alloc::vec![0; len - empty.len_written()];
+            let tc = PusTcCreator::new_simple(header, id, &app_data, CreatorConfig::default());
+            let raw = tc.to_vec().unwrap();
+            assert_eq!(raw.len(), len);
+            assert_eq!(PusTcReader::new(&raw).unwrap().app_data(), app_data);
+        }
     }
 }
