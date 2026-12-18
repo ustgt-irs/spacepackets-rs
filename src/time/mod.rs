@@ -422,33 +422,7 @@ impl PartialOrd for UnixTime {
 
 impl Ord for UnixTime {
     fn cmp(&self, other: &Self) -> Ordering {
-        if self == other {
-            return Ordering::Equal;
-        }
-        match self.secs.cmp(&other.secs) {
-            Ordering::Less => return Ordering::Less,
-            Ordering::Greater => return Ordering::Greater,
-            _ => (),
-        }
-
-        match self.subsec_millis().cmp(&other.subsec_millis()) {
-            Ordering::Less => {
-                return if self.secs < 0 {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                };
-            }
-            Ordering::Greater => {
-                return if self.secs < 0 {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                };
-            }
-            Ordering::Equal => (),
-        }
-        Ordering::Equal
+        (self.secs, self.subsec_nanos).cmp(&(other.secs, other.subsec_nanos))
     }
 }
 
@@ -627,11 +601,12 @@ mod tests {
         let stamp0 = UnixTime::new_only_secs(-5);
         let stamp1 = UnixTime::new_subsec_millis_checked(-5, 500).unwrap();
         let stamp2 = UnixTime::new_only_secs(-6);
-        assert!(stamp0 > stamp1);
+        // The nanoseconds count forwards from the second, also before 1970: -4.5 s.
+        assert!(stamp1 > stamp0);
         assert!(stamp0 > stamp2);
         assert!(stamp1 > stamp2);
         assert!(stamp1 >= stamp2);
-        assert!(stamp0 >= stamp1);
+        assert!(stamp1 >= stamp0);
     }
 
     #[test]
@@ -639,10 +614,11 @@ mod tests {
         let stamp0 = UnixTime::new_only_secs(-5);
         let stamp1 = UnixTime::new_subsec_millis_checked(-5, 500).unwrap();
         let stamp2 = UnixTime::new_only_secs(-6);
+        // The nanoseconds count forwards from the second, also before 1970: -4.5 s.
         assert!(stamp2 < stamp1);
         assert!(stamp2 < stamp0);
-        assert!(stamp1 < stamp0);
-        assert!(stamp1 <= stamp0);
+        assert!(stamp0 < stamp1);
+        assert!(stamp0 <= stamp1);
         assert!(stamp2 <= stamp1);
     }
 
@@ -787,5 +763,19 @@ mod tests {
     #[test]
     fn test_ms_of_day_with_fraction() {
         assert_eq!(ms_of_day(1.5), 1500);
+    }
+
+    #[test]
+    fn test_ord_within_a_millisecond() {
+        let (a, b) = (UnixTime::new(5, 0), UnixTime::new(5, 1));
+        assert_ne!(a, b);
+        assert!(a < b);
+    }
+
+    #[test]
+    fn test_ord_same_as_chrono() {
+        let (a, b) = (UnixTime::new(-5, 0), UnixTime::new(-5, 500_000_000));
+        assert!(a.chrono_date_time().unwrap() < b.chrono_date_time().unwrap());
+        assert!(a < b);
     }
 }
