@@ -74,6 +74,19 @@ pub enum UslpError {
     ChecksumFailure(u16),
 }
 
+/// Errors when creating a transfer frame in a provided buffer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FrameCreationError {
+    /// Byte conversion error.
+    #[error("byte conversion error: {0}")]
+    ByteConversion(#[from] ByteConversionError),
+    /// The frame is too long for the frame length field.
+    #[error("frame creation error: {0}")]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
+
 /// FHP or LVO field is not valid for the given construction rule.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -90,6 +103,13 @@ pub struct InvalidValueForLenError {
     value: u64,
     len: u3,
 }
+
+/// The frame length is not between 1 and 65536 bytes, which the frame length field can hold.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[error("invalid frame length {0}")]
+pub struct InvalidFrameLengthError(pub usize);
 
 /// Primary header of a USLP transfer frame.
 #[derive(Debug, Copy, Clone, Eq)]
@@ -275,13 +295,17 @@ impl PrimaryHeader {
         vec
     }
 
-    /// Set frame length field.
+    /// Set frame length field. The frame length must be between 1 and 65536 bytes.
     #[inline(always)]
-    pub fn set_frame_len(&mut self, frame_len: usize) {
+    pub fn set_frame_len(&mut self, frame_len: usize) -> Result<(), InvalidFrameLengthError> {
         // 4.1.2.7.2
         // The field contains a length count C that equals one fewer than the total octets
         // in the transfer frame.
-        self.frame_len_field = frame_len.saturating_sub(1) as u16;
+        self.frame_len_field = frame_len
+            .checked_sub(1)
+            .and_then(|count| u16::try_from(count).ok())
+            .ok_or(InvalidFrameLengthError(frame_len))?;
+        Ok(())
     }
 
     /// Length of primary header when written to bytes.
@@ -507,6 +531,9 @@ impl TransferFrameDataFieldHeader {
 }
 
 /// Simple USLP transfer frame creator.
+///
+/// A creator always fits into the frame length field: the constructor refuses a frame which is too
+/// long.
 pub struct TransferFrameCreator<'data> {
     primary_header: PrimaryHeader,
     data_field_header: TransferFrameDataFieldHeader,
@@ -527,7 +554,7 @@ impl<'data> TransferFrameCreator<'data> {
         data: &'data [u8],
         op_control_field: Option<u32>,
         has_fecf: bool,
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         if op_control_field.is_some() {
             primary_header.ocf_flag = true;
         }
@@ -538,8 +565,11 @@ impl<'data> TransferFrameCreator<'data> {
             operational_control_field: op_control_field,
             has_fecf,
         };
-        frame.primary_header.set_frame_len(frame.len_written());
         frame
+            .primary_header
+            .set_frame_len(frame.len_written())
+            .map_err(|_| crate::InvalidPayloadLengthError(data.len()))?;
+        Ok(frame)
     }
 
     /// Length of the frame when written to bytes.
@@ -629,13 +659,15 @@ impl<'data> TransferFrameCreatorWithReservedData<'data> {
         data_size: usize,
         op_control_field: Option<u32>,
         has_fecf: bool,
-    ) -> Result<TransferFrameCreatorWithReservedData<'data>, ByteConversionError> {
+    ) -> Result<TransferFrameCreatorWithReservedData<'data>, FrameCreationError> {
         let len_written = primary_header.len_header()
             + data_field_header.len_header()
             + data_size
             + if op_control_field.is_some() { 4 } else { 0 }
             + if has_fecf { 2 } else { 0 };
-        primary_header.set_frame_len(len_written);
+        primary_header
+            .set_frame_len(len_written)
+            .map_err(|_| crate::InvalidPayloadLengthError(data_size))?;
         if op_control_field.is_some() {
             primary_header.ocf_flag = true;
         }
@@ -643,7 +675,8 @@ impl<'data> TransferFrameCreatorWithReservedData<'data> {
             return Err(ByteConversionError::ToSliceTooSmall {
                 found: buf.len(),
                 expected: len_written,
-            });
+            }
+            .into());
         }
         let mut current_index = 0;
         current_index += primary_header.write_to_slice(buf)?;
@@ -1056,7 +1089,7 @@ mod tests {
             | (UslpProtocolId::UserDefinedOctetStream as u8) & 0b11111;
         buf[header_len + 1] = 0x42;
         // 1 byte TFDH, 1 byte data, 2 bytes CRC.
-        primary_header.set_frame_len(header_len + 4);
+        primary_header.set_frame_len(header_len + 4).unwrap();
         primary_header.write_to_slice(&mut buf).unwrap();
         // Calculate and write CRC16.
         let mut digest = CRC_CCITT_FALSE.digest();
@@ -1096,7 +1129,7 @@ mod tests {
             | (UslpProtocolId::UserDefinedOctetStream as u8) & 0b11111;
         buf[header_len + 1] = 0x42;
         // 1 byte TFDH, 1 byte data, 2 bytes CRC.
-        primary_header.set_frame_len(header_len + 4);
+        primary_header.set_frame_len(header_len + 4).unwrap();
         primary_header.write_to_slice(&mut buf).unwrap();
         // Now parse the frame without having calculated the checksum.
         match TransferFrameReader::from_bytes(&buf, true) {
@@ -1123,7 +1156,7 @@ mod tests {
             | (UslpProtocolId::UserDefinedOctetStream as u8) & 0b11111;
         buf[header_len + 1] = 0x42;
         // 1 byte TFDH, 1 byte data, 2 bytes CRC.
-        primary_header.set_frame_len(header_len + 4);
+        primary_header.set_frame_len(header_len + 4).unwrap();
         primary_header.write_to_slice(&mut buf).unwrap();
         // Now parse the frame.
         let error = TransferFrameReader::from_bytes(&buf[0..7], true).unwrap_err();
@@ -1315,14 +1348,15 @@ mod tests {
         };
         let data = [1, 2, 3, 4];
         let frame_creator =
-            TransferFrameCreator::new(primary_header, data_field_header, &data, None, true);
+            TransferFrameCreator::new(primary_header, data_field_header, &data, None, true)
+                .unwrap();
         let mut buf: [u8; 64] = [0; 64];
         assert_eq!(frame_creator.len_written(), 14);
         let written = frame_creator.write_to_slice(&mut buf).unwrap();
         assert_eq!(written, 14);
         assert_eq!(written, frame_creator.len_written());
         let reader = TransferFrameReader::from_bytes(&buf, true).unwrap();
-        primary_header.set_frame_len(written);
+        primary_header.set_frame_len(written).unwrap();
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
         assert_eq!(reader.data(), &data);
@@ -1346,14 +1380,15 @@ mod tests {
         };
         let data = [1, 2, 3, 4];
         let frame_creator =
-            TransferFrameCreator::new(primary_header, data_field_header, &data, None, false);
+            TransferFrameCreator::new(primary_header, data_field_header, &data, None, false)
+                .unwrap();
         let mut buf: [u8; 64] = [0; 64];
         assert_eq!(frame_creator.len_written(), 12);
         let written = frame_creator.write_to_slice(&mut buf).unwrap();
         assert_eq!(written, 12);
         assert_eq!(written, frame_creator.len_written());
         let reader = TransferFrameReader::from_bytes(&buf, false).unwrap();
-        primary_header.set_frame_len(written);
+        primary_header.set_frame_len(written).unwrap();
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
         assert_eq!(reader.data(), &data);
@@ -1378,13 +1413,14 @@ mod tests {
         };
         let data = [1, 2, 3, 4];
         let frame_creator =
-            TransferFrameCreator::new(primary_header, data_field_header, &data, None, true);
+            TransferFrameCreator::new(primary_header, data_field_header, &data, None, true)
+                .unwrap();
         assert_eq!(frame_creator.len_written(), 14);
         let vec = frame_creator.to_vec();
         assert_eq!(vec.len(), 14);
         assert_eq!(vec.len(), frame_creator.len_written());
         let reader = TransferFrameReader::from_bytes(&vec, true).unwrap();
-        primary_header.set_frame_len(vec.len());
+        primary_header.set_frame_len(vec.len()).unwrap();
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
         assert_eq!(reader.data(), &data);
@@ -1410,14 +1446,15 @@ mod tests {
         .unwrap();
         let data = [1, 2, 3, 4];
         let frame_creator =
-            TransferFrameCreator::new(primary_header, data_field_header, &data, Some(4), true);
+            TransferFrameCreator::new(primary_header, data_field_header, &data, Some(4), true)
+                .unwrap();
         let mut buf: [u8; 64] = [0; 64];
         assert_eq!(frame_creator.len_written(), 18);
         let written = frame_creator.write_to_slice(&mut buf).unwrap();
         assert_eq!(written, 18);
         assert_eq!(written, frame_creator.len_written());
         let reader = TransferFrameReader::from_bytes(&buf, true).unwrap();
-        primary_header.set_frame_len(written);
+        primary_header.set_frame_len(written).unwrap();
         primary_header.ocf_flag = true;
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
@@ -1455,7 +1492,7 @@ mod tests {
         frame_creator.data_mut().copy_from_slice(&[1, 2, 3, 4]);
         let frame_size = frame_creator.finish();
         let reader = TransferFrameReader::from_bytes(&buf[0..frame_size], true).unwrap();
-        primary_header.set_frame_len(frame_size);
+        primary_header.set_frame_len(frame_size).unwrap();
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
         assert_eq!(reader.data(), &[1, 2, 3, 4]);
@@ -1492,7 +1529,7 @@ mod tests {
         frame_creator.data_mut().copy_from_slice(&[1, 2, 3, 4]);
         let frame_size = frame_creator.finish();
         let reader = TransferFrameReader::from_bytes(&buf[0..frame_size], true).unwrap();
-        primary_header.set_frame_len(frame_size);
+        primary_header.set_frame_len(frame_size).unwrap();
         primary_header.ocf_flag = true;
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
@@ -1530,7 +1567,7 @@ mod tests {
         frame_creator.data_mut().copy_from_slice(&[1, 2, 3, 4]);
         let frame_size = frame_creator.finish();
         let reader = TransferFrameReader::from_bytes(&buf[0..frame_size], false).unwrap();
-        primary_header.set_frame_len(frame_size);
+        primary_header.set_frame_len(frame_size).unwrap();
         assert_eq!(reader.primary_header(), &primary_header);
         assert_eq!(reader.data_field_header(), &data_field_header);
         assert_eq!(reader.data(), &[1, 2, 3, 4]);
@@ -1551,5 +1588,111 @@ mod tests {
         // 10 bytes: too short for the headers and an operational control field of 4 bytes.
         let frame = [0xC0, 0, 0, 0, 0, 9, 0x08, 0xE0, 1, 2];
         assert!(TransferFrameReader::from_bytes(&frame, false).is_err());
+    }
+
+    #[test]
+    fn test_creator_with_reserved_data_too_long() {
+        let primary_header = PrimaryHeader::new(
+            0x1234,
+            SourceOrDestField::Source,
+            u6::new(0b101010),
+            u4::new(0b0101),
+            0,
+        );
+        let data_field_header = TransferFrameDataFieldHeader::new(
+            ConstructionRule::NoSegmentation,
+            UslpProtocolId::UserDefinedOctetStream,
+            None,
+        )
+        .unwrap();
+        // The frame length field holds the frame length minus one.
+        let max_len = usize::from(u16::MAX) + 1;
+        let mut buf = alloc::vec![0; max_len + 1];
+        let overhead = TransferFrameCreatorWithReservedData::new(
+            &mut buf,
+            primary_header,
+            data_field_header,
+            0,
+            None,
+            true,
+        )
+        .unwrap()
+        .len_written();
+        let max_data_len = max_len - overhead;
+        let frame = TransferFrameCreatorWithReservedData::new(
+            &mut buf,
+            primary_header,
+            data_field_header,
+            max_data_len,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(frame.len_written(), max_len);
+        assert_eq!(
+            TransferFrameCreatorWithReservedData::new(
+                &mut buf,
+                primary_header,
+                data_field_header,
+                max_data_len + 1,
+                None,
+                true,
+            )
+            .err()
+            .unwrap(),
+            FrameCreationError::InvalidPayloadLength(crate::InvalidPayloadLengthError(
+                max_data_len + 1
+            ))
+        );
+    }
+
+    #[test]
+    fn test_set_frame_len_limits() {
+        let mut header =
+            PrimaryHeader::new(0x1234, SourceOrDestField::Source, u6::ZERO, u4::ZERO, 1);
+        assert_eq!(header.set_frame_len(0), Err(InvalidFrameLengthError(0)));
+        assert_eq!(header.len_frame(), 1);
+        header.set_frame_len(65536).unwrap();
+        assert_eq!(header.len_frame(), 65536);
+        assert_eq!(
+            header.set_frame_len(65537),
+            Err(InvalidFrameLengthError(65537))
+        );
+        assert_eq!(header.len_frame(), 65536);
+    }
+
+    #[test]
+    fn test_creator_data_too_long() {
+        let primary_header =
+            PrimaryHeader::new(0x1234, SourceOrDestField::Source, u6::ZERO, u4::ZERO, 0);
+        let data_field_header = TransferFrameDataFieldHeader::new(
+            ConstructionRule::NoSegmentation,
+            UslpProtocolId::UserDefinedOctetStream,
+            None,
+        )
+        .unwrap();
+        let max_len = usize::from(u16::MAX) + 1;
+        let overhead =
+            TransferFrameCreator::new(primary_header, data_field_header, &[], None, true)
+                .unwrap()
+                .len_written();
+        let data = alloc::vec![0; max_len - overhead + 1];
+        let frame =
+            TransferFrameCreator::new(primary_header, data_field_header, &data[1..], None, true)
+                .unwrap();
+        let written = frame.to_vec();
+        assert_eq!(written.len(), max_len);
+        assert_eq!(
+            TransferFrameReader::from_bytes(&written, true)
+                .unwrap()
+                .len_frame(),
+            max_len
+        );
+        assert_eq!(
+            TransferFrameCreator::new(primary_header, data_field_header, &data, None, true)
+                .err()
+                .unwrap(),
+            crate::InvalidPayloadLengthError(data.len())
+        );
     }
 }

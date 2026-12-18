@@ -115,10 +115,8 @@ impl<'seg_meta> SegmentMetadata<'seg_meta> {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 struct FdPduBase<'seg_meta> {
     pdu_header: PduHeader,
-    #[cfg_attr(feature = "serde", serde(borrow))]
     segment_metadata: Option<SegmentMetadata<'seg_meta>>,
     offset: u64,
 }
@@ -136,7 +134,7 @@ impl CfdpPdu for FdPduBase<'_> {
 }
 
 impl FdPduBase<'_> {
-    fn calc_pdu_datafield_len(&self, file_data_len: u64) -> usize {
+    fn calc_pdu_datafield_len(&self, file_chunk_len: usize) -> usize {
         let mut len = core::mem::size_of::<u32>();
         if self.pdu_header.pdu_conf.file_flag == LargeFileFlag::Large {
             len += 4;
@@ -144,7 +142,7 @@ impl FdPduBase<'_> {
         if let Some(segment_metadata) = self.segment_metadata {
             len += segment_metadata.len_written()
         }
-        len += file_data_len as usize;
+        len += file_chunk_len;
         if self.crc_flag() == CrcFlag::WithCrc {
             len += 2;
         }
@@ -172,11 +170,13 @@ impl FdPduBase<'_> {
 
 /// File Data PDU abstraction.
 ///
+/// A PDU always fits into the PDU data field length field: the constructors refuse file data which
+/// is too long. The file data can have between 65461 and 65531 bytes, depending on the offset
+/// field, the segment metadata and the CRC.
+///
 /// For more information, refer to CFDP chapter 5.3.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FileDataPdu<'seg_meta, 'file_data> {
-    #[cfg_attr(feature = "serde", serde(borrow))]
     common: FdPduBase<'seg_meta>,
     file_data: &'file_data [u8],
 }
@@ -188,7 +188,7 @@ impl<'seg_meta, 'file_data> FileDataPdu<'seg_meta, 'file_data> {
         segment_metadata: SegmentMetadata<'seg_meta>,
         offset: u64,
         file_data: &'file_data [u8],
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         Self::new(pdu_header, Some(segment_metadata), offset, file_data)
     }
 
@@ -197,7 +197,7 @@ impl<'seg_meta, 'file_data> FileDataPdu<'seg_meta, 'file_data> {
         pdu_header: PduHeader,
         offset: u64,
         file_data: &'file_data [u8],
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         Self::new(pdu_header, None, offset, file_data)
     }
 
@@ -207,7 +207,7 @@ impl<'seg_meta, 'file_data> FileDataPdu<'seg_meta, 'file_data> {
         segment_metadata: Option<SegmentMetadata<'seg_meta>>,
         offset: u64,
         file_data: &'file_data [u8],
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         pdu_header.pdu_type = PduType::FileData;
         if segment_metadata.is_some() {
             pdu_header.seg_metadata_flag = SegmentMetadataFlag::Present;
@@ -220,13 +220,13 @@ impl<'seg_meta, 'file_data> FileDataPdu<'seg_meta, 'file_data> {
             },
             file_data,
         };
-        pdu.common.pdu_header.pdu_datafield_len = pdu.calc_pdu_datafield_len() as u16;
-        pdu
+        pdu.common.pdu_header.pdu_datafield_len =
+            super::datafield_len_field(pdu.calc_pdu_datafield_len())?;
+        Ok(pdu)
     }
 
     fn calc_pdu_datafield_len(&self) -> usize {
-        self.common
-            .calc_pdu_datafield_len(self.file_data.len() as u64)
+        self.common.calc_pdu_datafield_len(self.file_data.len())
     }
 
     /// Optional segment metadata.
@@ -363,36 +363,48 @@ impl WritablePduPacket for FileDataPdu<'_, '_> {
 ///
 /// For more information, refer to CFDP chapter 5.3.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FileDataPduCreatorWithReservedDatafield<'seg_meta> {
-    #[cfg_attr(feature = "serde", serde(borrow))]
     common: FdPduBase<'seg_meta>,
-    file_data_len: u64,
+    file_chunk_len: u16,
 }
 
 impl<'seg_meta> FileDataPduCreatorWithReservedDatafield<'seg_meta> {
     /// Constructor for a file data PDU including segment metadata.
+    ///
+    /// See [Self::new] for the limits of `file_chunk_len`.
     pub fn new_with_seg_metadata(
         pdu_header: PduHeader,
         segment_metadata: SegmentMetadata<'seg_meta>,
         offset: u64,
-        file_data_len: u64,
-    ) -> Self {
-        Self::new(pdu_header, Some(segment_metadata), offset, file_data_len)
+        file_chunk_len: u16,
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
+        Self::new(pdu_header, Some(segment_metadata), offset, file_chunk_len)
     }
 
     /// Constructor for a file data PDU without segment metadata.
-    pub fn new_no_seg_metadata(pdu_header: PduHeader, offset: u64, file_data_len: u64) -> Self {
-        Self::new(pdu_header, None, offset, file_data_len)
+    ///
+    /// See [Self::new] for the limits of `file_chunk_len`.
+    pub fn new_no_seg_metadata(
+        pdu_header: PduHeader,
+        offset: u64,
+        file_chunk_len: u16,
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
+        Self::new(pdu_header, None, offset, file_chunk_len)
     }
 
     /// Generic constructor.
+    ///
+    /// `file_chunk_len` is the length of the file data chunk in this PDU, not the size of the file.
+    /// The PDU data field holds the chunk together with the offset field (4 or 8 bytes), the
+    /// segment metadata (up to 64 bytes) and the CRC (2 bytes), and it must fit into its 16 bit
+    /// length field. So the chunk can have between 65461 and 65531 bytes, depending on these
+    /// fields. A longer chunk returns an error.
     pub fn new(
         mut pdu_header: PduHeader,
         segment_metadata: Option<SegmentMetadata<'seg_meta>>,
         offset: u64,
-        file_data_len: u64,
-    ) -> Self {
+        file_chunk_len: u16,
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         pdu_header.pdu_type = PduType::FileData;
         if segment_metadata.is_some() {
             pdu_header.seg_metadata_flag = SegmentMetadataFlag::Present;
@@ -403,14 +415,16 @@ impl<'seg_meta> FileDataPduCreatorWithReservedDatafield<'seg_meta> {
                 segment_metadata,
                 offset,
             },
-            file_data_len,
+            file_chunk_len,
         };
-        pdu.common.pdu_header.pdu_datafield_len = pdu.calc_pdu_datafield_len() as u16;
-        pdu
+        pdu.common.pdu_header.pdu_datafield_len =
+            super::datafield_len_field(pdu.calc_pdu_datafield_len())?;
+        Ok(pdu)
     }
 
     fn calc_pdu_datafield_len(&self) -> usize {
-        self.common.calc_pdu_datafield_len(self.file_data_len)
+        self.common
+            .calc_pdu_datafield_len(usize::from(self.file_chunk_len))
     }
 
     /// Length of the written PDU.
@@ -436,15 +450,15 @@ impl<'seg_meta> FileDataPduCreatorWithReservedDatafield<'seg_meta> {
             .into());
         }
         let mut current_idx = self.common.write_common_fields_to_slice(buf)?;
-        let file_data_offset = current_idx as u64;
-        current_idx += self.file_data_len as usize;
+        let file_data_offset = current_idx;
+        current_idx += usize::from(self.file_chunk_len);
         if self.crc_flag() == CrcFlag::WithCrc {
             current_idx += 2;
         }
         Ok(FileDataPduCreatorWithUnwrittenData {
             write_buf: &mut buf[0..current_idx],
             file_data_offset,
-            file_data_len: self.file_data_len,
+            file_chunk_len: usize::from(self.file_chunk_len),
             needs_crc: self.crc_flag() == CrcFlag::WithCrc,
         })
     }
@@ -478,16 +492,15 @@ impl CfdpPdu for FileDataPduCreatorWithReservedDatafield<'_> {
 /// [FileDataPduCreatorWithUnwrittenData::finish] call.
 pub struct FileDataPduCreatorWithUnwrittenData<'buf> {
     write_buf: &'buf mut [u8],
-    file_data_offset: u64,
-    file_data_len: u64,
+    file_data_offset: usize,
+    file_chunk_len: usize,
     needs_crc: bool,
 }
 
 impl FileDataPduCreatorWithUnwrittenData<'_> {
     /// Mutable access to the file data field.
     pub fn file_data_field_mut(&mut self) -> &mut [u8] {
-        &mut self.write_buf[self.file_data_offset as usize
-            ..self.file_data_offset as usize + self.file_data_len as usize]
+        &mut self.write_buf[self.file_data_offset..self.file_data_offset + self.file_chunk_len]
     }
 
     /// This functio needs to be called to add a CRC to the file data PDU where applicable.
@@ -495,10 +508,7 @@ impl FileDataPduCreatorWithUnwrittenData<'_> {
     /// It returns the full written size of the PDU.
     pub fn finish(self) -> usize {
         if self.needs_crc {
-            add_pdu_crc(
-                self.write_buf,
-                self.file_data_offset as usize + self.file_data_len as usize,
-            );
+            add_pdu_crc(self.write_buf, self.file_data_offset + self.file_chunk_len);
         }
         self.write_buf.len()
     }
@@ -529,11 +539,9 @@ pub fn calculate_max_file_seg_len_for_max_packet_len_and_pdu_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cfdp::pdu::tests::{TEST_DEST_ID, TEST_SEQ_NUM, TEST_SRC_ID};
+    use crate::cfdp::pdu::tests::{TEST_DEST_ID, TEST_SEQ_NUM, TEST_SRC_ID, common_pdu_conf};
     use crate::cfdp::pdu::{CommonPduConfig, PduHeader};
     use crate::cfdp::{Direction, SegmentMetadataFlag, SegmentationControl, TransmissionMode};
-    #[cfg(feature = "serde")]
-    use postcard::{from_bytes, to_allocvec};
 
     #[test]
     fn test_basic() {
@@ -541,7 +549,7 @@ mod tests {
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
         let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
         let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap();
         assert_eq!(fd_pdu.file_data(), file_data);
         assert_eq!(fd_pdu.offset(), 10);
         assert!(fd_pdu.segment_metadata().is_none());
@@ -567,7 +575,7 @@ mod tests {
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
         let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
         let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap();
         let mut buf: [u8; 32] = [0; 32];
         let res = fd_pdu.write_to_slice(&mut buf);
         assert!(res.is_ok());
@@ -599,7 +607,7 @@ mod tests {
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
         let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
         let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap();
         let mut buf: [u8; 64] = [0; 64];
         let written = fd_pdu.write_to_slice(&mut buf).unwrap();
         let pdu_vec = fd_pdu.to_vec().unwrap();
@@ -612,7 +620,7 @@ mod tests {
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
         let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
         let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap();
         let mut buf: [u8; 32] = [0; 32];
         fd_pdu.write_to_slice(&mut buf).unwrap();
         let fd_pdu_read_back = FileDataPdu::from_bytes(&buf);
@@ -628,7 +636,7 @@ mod tests {
         common_conf.crc_flag = true.into();
         let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
         let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap();
         let mut buf: [u8; 64] = [0; 64];
         let written = fd_pdu.write_to_slice(&mut buf).unwrap();
         assert_eq!(written, fd_pdu.len_written());
@@ -659,7 +667,8 @@ mod tests {
         let segment_meta =
             SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&seg_metadata))
                 .unwrap();
-        let fd_pdu = FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data);
+        let fd_pdu =
+            FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data).unwrap();
         assert!(fd_pdu.segment_metadata().is_some());
         assert_eq!(*fd_pdu.segment_metadata().unwrap(), segment_meta);
         assert_eq!(
@@ -721,7 +730,8 @@ mod tests {
         let segment_meta =
             SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&seg_metadata))
                 .unwrap();
-        let fd_pdu = FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data);
+        let fd_pdu =
+            FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data).unwrap();
         let mut buf: [u8; 32] = [0; 32];
         fd_pdu
             .write_to_slice(&mut buf)
@@ -733,41 +743,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "serde")]
-    fn test_serde_serialization() {
-        let common_conf =
-            CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
-        let pdu_header = PduHeader::new_for_file_data_default(common_conf, 0);
-        let file_data: [u8; 4] = [1, 2, 3, 4];
-        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data);
-        let output = to_allocvec(&fd_pdu).unwrap();
-        let output_converted_back: FileDataPdu = from_bytes(&output).unwrap();
-        assert_eq!(output_converted_back, fd_pdu);
-    }
-
-    #[test]
-    #[cfg(feature = "serde")]
-    fn test_serde_serialization_with_seg_metadata() {
-        let common_conf =
-            CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
-        let pdu_header = PduHeader::new_for_file_data(
-            common_conf,
-            0,
-            SegmentMetadataFlag::Present,
-            SegmentationControl::WithRecordBoundaryPreservation,
-        );
-        let file_data: [u8; 4] = [1, 2, 3, 4];
-        let seg_metadata: [u8; 4] = [4, 3, 2, 1];
-        let segment_meta =
-            SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&seg_metadata))
-                .unwrap();
-        let fd_pdu = FileDataPdu::new_with_seg_metadata(pdu_header, segment_meta, 10, &file_data);
-        let output = to_allocvec(&fd_pdu).unwrap();
-        let output_converted_back: FileDataPdu = from_bytes(&output).unwrap();
-        assert_eq!(output_converted_back, fd_pdu);
-    }
-
-    #[test]
     fn test_fd_pdu_creator_with_reserved_field_no_crc() {
         let common_conf =
             CommonPduConfig::new_with_byte_fields(TEST_SRC_ID, TEST_DEST_ID, TEST_SEQ_NUM).unwrap();
@@ -776,8 +751,9 @@ mod tests {
         let fd_pdu = FileDataPduCreatorWithReservedDatafield::new_no_seg_metadata(
             pdu_header,
             10,
-            test_str.len() as u64,
-        );
+            test_str.len() as u16,
+        )
+        .unwrap();
         let mut write_buf: [u8; 64] = [0; 64];
         let mut pdu_unwritten = fd_pdu
             .write_to_slice_partially(&mut write_buf)
@@ -804,8 +780,9 @@ mod tests {
         let fd_pdu = FileDataPduCreatorWithReservedDatafield::new_no_seg_metadata(
             pdu_header,
             10,
-            test_str.len() as u64,
-        );
+            test_str.len() as u16,
+        )
+        .unwrap();
         let mut write_buf: [u8; 64] = [0; 64];
         let mut pdu_unwritten = fd_pdu
             .write_to_slice_partially(&mut write_buf)
@@ -832,8 +809,9 @@ mod tests {
         let fd_pdu = FileDataPduCreatorWithReservedDatafield::new_no_seg_metadata(
             pdu_header,
             10,
-            test_str.len() as u64,
-        );
+            test_str.len() as u16,
+        )
+        .unwrap();
         let mut write_buf: [u8; 64] = [0; 64];
         let mut pdu_unwritten = fd_pdu
             .write_to_slice_partially(&mut write_buf)
@@ -936,5 +914,76 @@ mod tests {
         );
         // The header, the segment metadata and the offset.
         assert_eq!(len, 100 - 7 - 1 - 4);
+    }
+
+    #[test]
+    fn test_fd_pdu_creator_with_reserved_field_largest_chunk() {
+        let pdu_header = PduHeader::new_for_file_data_default(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let fd_pdu =
+            FileDataPduCreatorWithReservedDatafield::new_no_seg_metadata(pdu_header, 10, 65531)
+                .unwrap();
+        let mut buf = alloc::vec![0; fd_pdu.len_written()];
+        assert_eq!(
+            fd_pdu
+                .write_to_slice_partially(&mut buf)
+                .unwrap()
+                .file_data_field_mut()
+                .len(),
+            65531
+        );
+        assert_eq!(
+            FileDataPduCreatorWithReservedDatafield::new_no_seg_metadata(pdu_header, 10, 65532)
+                .unwrap_err(),
+            crate::InvalidPayloadLengthError(usize::from(u16::MAX) + 1)
+        );
+    }
+
+    #[test]
+    fn test_fd_pdu_creator_with_reserved_field_largest_chunk_with_all_fields() {
+        let pdu_header = PduHeader::new_for_file_data_default(
+            common_pdu_conf(CrcFlag::WithCrc, LargeFileFlag::Large),
+            0,
+        );
+        let metadata = [0; 63];
+        let seg_metadata =
+            SegmentMetadata::new(RecordContinuationState::StartAndEnd, Some(&metadata)).unwrap();
+        FileDataPduCreatorWithReservedDatafield::new_with_seg_metadata(
+            pdu_header,
+            seg_metadata,
+            10,
+            65461,
+        )
+        .unwrap();
+        assert!(
+            FileDataPduCreatorWithReservedDatafield::new_with_seg_metadata(
+                pdu_header,
+                seg_metadata,
+                10,
+                65462,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_fd_pdu_largest_chunk() {
+        let pdu_header = PduHeader::new_for_file_data_default(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let file_data = alloc::vec![0; 65532];
+        let fd_pdu = FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data[1..]).unwrap();
+        let written = fd_pdu.to_vec().unwrap();
+        assert_eq!(
+            FileDataPdu::from_bytes(&written).unwrap().file_data().len(),
+            65531
+        );
+        assert_eq!(
+            FileDataPdu::new_no_seg_metadata(pdu_header, 10, &file_data).unwrap_err(),
+            crate::InvalidPayloadLengthError(usize::from(u16::MAX) + 1)
+        );
     }
 }

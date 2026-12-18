@@ -5,8 +5,8 @@ use crate::{
 };
 
 use super::{
-    CfdpPdu, FileDirectiveType, PduError, PduHeader, WritablePduPacket, add_pdu_crc,
-    generic_length_checks_pdu_deserialization,
+    CfdpPdu, FileDirectiveType, PduCreationError, PduError, PduHeader, WritablePduPacket,
+    add_pdu_crc, generic_length_checks_pdu_deserialization,
 };
 
 /// Invalid start or end of scope value.
@@ -15,6 +15,19 @@ use super::{
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvalidStartOrEndOfScopeError((u64, u64));
+
+/// Errors when creating a NAK PDU.
+#[derive(Debug, PartialEq, Eq, Copy, Clone, thiserror::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum NakPduCreationError {
+    /// The start or end of scope does not fit into the file size field.
+    #[error(transparent)]
+    InvalidScope(#[from] InvalidStartOrEndOfScopeError),
+    /// The segment requests do not fit into the PDU data field.
+    #[error(transparent)]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
 
 fn calculate_pdu_datafield_len(pdu_header: &PduHeader, num_segment_reqs: usize) -> usize {
     let mut datafield_len = 1;
@@ -136,7 +149,12 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
         start_of_scope: u64,
         end_of_scope: u64,
     ) -> Result<NakPduCreator<'seg_reqs>, InvalidStartOrEndOfScopeError> {
-        Self::new(pdu_header, start_of_scope, end_of_scope, None)
+        Self::new(pdu_header, start_of_scope, end_of_scope, None).map_err(|e| match e {
+            NakPduCreationError::InvalidScope(e) => e,
+            NakPduCreationError::InvalidPayloadLength(_) => {
+                unreachable!("a NAK PDU without segment requests always fits")
+            }
+        })
     }
 
     /// Default constructor for normal file sizes.
@@ -145,7 +163,7 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
         start_of_scope: u32,
         end_of_scope: u32,
         segment_requests: &'seg_reqs [(u32, u32)],
-    ) -> Result<NakPduCreator<'seg_reqs>, InvalidStartOrEndOfScopeError> {
+    ) -> Result<NakPduCreator<'seg_reqs>, NakPduCreationError> {
         let mut passed_segment_requests = None;
         if !segment_requests.is_empty() {
             passed_segment_requests = Some(SegmentRequests::U32Pairs(segment_requests));
@@ -164,7 +182,7 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
         start_of_scope: u64,
         end_of_scope: u64,
         segment_requests: &'seg_reqs [(u64, u64)],
-    ) -> Result<NakPduCreator<'seg_reqs>, InvalidStartOrEndOfScopeError> {
+    ) -> Result<NakPduCreator<'seg_reqs>, NakPduCreationError> {
         let mut passed_segment_requests = None;
         if !segment_requests.is_empty() {
             passed_segment_requests = Some(SegmentRequests::U64Pairs(segment_requests));
@@ -178,13 +196,13 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
     }
 
     /// The large file flag of the PDU header will be set automatically based on the type of
-    /// [SegmentRequests].
+    /// [SegmentRequests]. The segment requests must fit into the PDU data field.
     pub fn new(
         mut pdu_header: PduHeader,
         start_of_scope: u64,
         end_of_scope: u64,
         segment_requests: Option<SegmentRequests<'seg_reqs>>,
-    ) -> Result<NakPduCreator<'seg_reqs>, InvalidStartOrEndOfScopeError> {
+    ) -> Result<NakPduCreator<'seg_reqs>, NakPduCreationError> {
         // Force correct direction flag.
         pdu_header.pdu_conf.direction = Direction::TowardsSender;
         if let Some(ref segment_requests) = segment_requests {
@@ -200,10 +218,7 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
         if pdu_header.pdu_conf.file_flag == LargeFileFlag::Normal
             && (start_of_scope > u32::MAX as u64 || end_of_scope > u32::MAX as u64)
         {
-            return Err(InvalidStartOrEndOfScopeError((
-                start_of_scope,
-                end_of_scope,
-            )));
+            return Err(InvalidStartOrEndOfScopeError((start_of_scope, end_of_scope)).into());
         }
         let mut nak_pdu = Self {
             pdu_header,
@@ -211,7 +226,8 @@ impl<'seg_reqs> NakPduCreator<'seg_reqs> {
             end_of_scope,
             segment_requests,
         };
-        nak_pdu.pdu_header.pdu_datafield_len = nak_pdu.calc_pdu_datafield_len() as u16;
+        nak_pdu.pdu_header.pdu_datafield_len =
+            super::datafield_len_field(nak_pdu.calc_pdu_datafield_len())?;
         Ok(nak_pdu)
     }
 
@@ -378,15 +394,16 @@ impl<'buf> NakPduCreatorWithReservedSeqReqsBuf<'buf> {
         buf: &'buf mut [u8],
         mut pdu_header: PduHeader,
         num_segment_reqs: usize,
-    ) -> Result<Self, ByteConversionError> {
+    ) -> Result<Self, PduCreationError> {
         pdu_header.pdu_datafield_len =
-            calculate_pdu_datafield_len(&pdu_header, num_segment_reqs) as u16;
+            super::datafield_len_field(calculate_pdu_datafield_len(&pdu_header, num_segment_reqs))?;
         let written_len = pdu_header.header_len() + pdu_header.pdu_datafield_len as usize;
         if buf.len() < written_len {
             return Err(ByteConversionError::ToSliceTooSmall {
                 found: buf.len(),
                 expected: written_len,
-            });
+            }
+            .into());
         }
         // Force correct direction flag.
         pdu_header.pdu_conf.direction = Direction::TowardsSender;
@@ -1291,10 +1308,10 @@ mod tests {
         let pdu_header = PduHeader::new_for_file_directive(pdu_conf, 0);
         assert_eq!(
             NakPduCreatorWithReservedSeqReqsBuf::new(&mut buf[0..10], pdu_header, 0).unwrap_err(),
-            ByteConversionError::ToSliceTooSmall {
+            PduCreationError::ByteConversion(ByteConversionError::ToSliceTooSmall {
                 found: 10,
                 expected: pdu_header.header_len() + 1 + 8
-            }
+            })
         );
     }
 
@@ -1437,5 +1454,40 @@ mod tests {
         let conf = common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal);
         let pdu_header = PduHeader::new_for_file_directive(conf, 0);
         assert!(NakPduCreator::new_no_segment_requests(pdu_header, 0, 1 << 32).is_err());
+    }
+
+    #[test]
+    fn test_reserved_lost_segments_too_long() {
+        let pdu_conf = common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal);
+        let pdu_header = PduHeader::new_for_file_directive(pdu_conf, 0);
+        // The data field has the directive code, the scope and 8 bytes per segment request.
+        let max_segment_reqs = (usize::from(u16::MAX) - 1 - 8) / 8;
+        let mut buf = alloc::vec![0; pdu_header.header_len() + usize::from(u16::MAX)];
+        NakPduCreatorWithReservedSeqReqsBuf::new(&mut buf, pdu_header, max_segment_reqs).unwrap();
+        assert_eq!(
+            NakPduCreatorWithReservedSeqReqsBuf::new(&mut buf, pdu_header, max_segment_reqs + 1)
+                .unwrap_err(),
+            PduCreationError::InvalidPayloadLength(crate::InvalidPayloadLengthError(
+                1 + 8 + 8 * (max_segment_reqs + 1)
+            ))
+        );
+    }
+
+    #[test]
+    fn test_segment_requests_too_long() {
+        let pdu_conf = common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal);
+        let pdu_header = PduHeader::new_for_file_directive(pdu_conf, 0);
+        // The data field has the directive code, the scope and 8 bytes per segment request.
+        let max_segment_reqs = (usize::from(u16::MAX) - 1 - 8) / 8;
+        let seg_reqs = alloc::vec![(0, 0); max_segment_reqs + 1];
+        let nak_pdu =
+            NakPduCreator::new_normal_file_size(pdu_header, 0, 0, &seg_reqs[1..]).unwrap();
+        assert!(nak_pdu.to_vec().is_ok());
+        assert_eq!(
+            NakPduCreator::new_normal_file_size(pdu_header, 0, 0, &seg_reqs).unwrap_err(),
+            NakPduCreationError::InvalidPayloadLength(crate::InvalidPayloadLengthError(
+                1 + 8 + 8 * (max_segment_reqs + 1)
+            ))
+        );
     }
 }

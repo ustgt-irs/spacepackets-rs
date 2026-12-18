@@ -13,7 +13,7 @@
 //!     SpHeader::new_from_apid(u11::new(0x02)),
 //!     PusTcSecondaryHeader::new_simple(MessageTypeId::new(17, 1)),
 //!     CreatorConfig::default()
-//! );
+//! ).expect("packet is too long");
 //! println!("{:?}", pus_tc);
 //! assert_eq!(pus_tc.service_type_id(), 17);
 //! assert_eq!(pus_tc.message_subtype_id(), 1);
@@ -38,16 +38,21 @@
 //!     .with_service_type_id(17)
 //!     .with_message_subtype_id(1)
 //!     .with_apid(u11::new(0x02))
-//!     .build();
+//!     .build()
+//!     .expect("packet is too long");
 //! assert_eq!(pus_tc_by_builder, pus_tc);
 //! ```
+use crate::InvalidPayloadLengthError;
 use crate::crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE};
 pub use crate::ecss::{CreatorConfig, MessageTypeId};
 use crate::ecss::{
     PusError, PusPacket, PusVersion, WritablePusPacket, crc_from_raw_data, sp_header_impls,
     user_data_from_raw, verify_crc16_ccitt_false_from_raw_to_pus_error,
 };
-use crate::{ByteConversionError, CCSDS_HEADER_LEN, CcsdsPacket, PacketType, SequenceFlags};
+use crate::{
+    ByteConversionError, CCSDS_HEADER_LEN, CcsdsPacket, CcsdsPacketCreationError, PacketType,
+    SequenceFlags,
+};
 use crate::{PacketId, PacketSequenceControl, SpHeader};
 use arbitrary_int::{u3, u4, u11, u14};
 use core::mem::size_of;
@@ -276,13 +281,11 @@ impl PusTcSecondaryHeader {
 /// This class can be used to create PUS C telecommand packet. It is the primary data structure to
 /// generate the raw byte representation of a PUS telecommand.
 ///
-/// This class also derives the [serde::Serialize] and [serde::Deserialize] trait if the
-/// [serde] feature is used, which allows to send around TC packets in a raw byte format using a
-/// serde provider like [postcard](https://docs.rs/postcard/latest/postcard/).
+/// A creator always fits into the CCSDS data length field: the constructors refuse a packet which
+/// is too long.
 ///
 /// There is no spare bytes support yet.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PusTcCreator<'app_data> {
     sp_header: SpHeader,
@@ -309,7 +312,7 @@ impl<'app_data> PusTcCreator<'app_data> {
         sec_header: PusTcSecondaryHeader,
         app_data: &'app_data [u8],
         packet_config: CreatorConfig,
-    ) -> Self {
+    ) -> Result<Self, InvalidPayloadLengthError> {
         sp_header.set_packet_type(PacketType::Tc);
         sp_header.set_sec_header_flag();
         let mut pus_tc = Self {
@@ -318,10 +321,11 @@ impl<'app_data> PusTcCreator<'app_data> {
             sec_header,
             has_checksum: packet_config.has_checksum,
         };
+        let data_len = crate::data_len_field(pus_tc.len_written(), app_data.len())?;
         if packet_config.set_ccsds_len {
-            pus_tc.update_ccsds_data_len();
+            pus_tc.sp_header.data_len = data_len;
         }
-        pus_tc
+        Ok(pus_tc)
     }
 
     /// Simplified version of the [Self::new] function which allows to only specify service
@@ -332,7 +336,7 @@ impl<'app_data> PusTcCreator<'app_data> {
         message_type_id: MessageTypeId,
         app_data: &'app_data [u8],
         packet_config: CreatorConfig,
-    ) -> Self {
+    ) -> Result<Self, InvalidPayloadLengthError> {
         Self::new(
             sph,
             PusTcSecondaryHeader::new(message_type_id, ACK_ALL, 0),
@@ -347,7 +351,7 @@ impl<'app_data> PusTcCreator<'app_data> {
         sp_header: SpHeader,
         sec_header: PusTcSecondaryHeader,
         packet_config: CreatorConfig,
-    ) -> Self {
+    ) -> Result<Self, InvalidPayloadLengthError> {
         Self::new(sp_header, sec_header, &[], packet_config)
     }
 
@@ -408,6 +412,7 @@ impl<'app_data> PusTcCreator<'app_data> {
     /// is set correctly.
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
+        // The constructors keep the length in range.
         self.sp_header.data_len =
             (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
@@ -671,21 +676,28 @@ impl<'buf> PusTcCreatorWithReservedAppData<'buf> {
         sec_header: PusTcSecondaryHeader,
         app_data_len: usize,
         has_checksum: bool,
-    ) -> Result<Self, ByteConversionError> {
+    ) -> Result<Self, CcsdsPacketCreationError> {
         sp_header.set_packet_type(PacketType::Tc);
         sp_header.set_sec_header_flag();
         let mut len_written = PUS_TC_MIN_LEN_WITHOUT_APP_DATA + app_data_len;
         if has_checksum {
             len_written += 2;
         }
+        sp_header.data_len = crate::data_len_field(len_written, app_data_len)?;
         if len_written > buf.len() {
             return Err(ByteConversionError::ToSliceTooSmall {
                 found: buf.len(),
                 expected: len_written,
-            });
+            }
+            .into());
         }
-        sp_header.data_len = len_written as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
-        Self::write_to_slice_partially(buf, sp_header, sec_header, app_data_len, has_checksum)
+        Ok(Self::write_to_slice_partially(
+            buf,
+            sp_header,
+            sec_header,
+            app_data_len,
+            has_checksum,
+        )?)
     }
 
     fn write_to_slice_partially(
@@ -903,7 +915,7 @@ impl Default for PusTcBuilder<'_> {
 
 impl<'a> PusTcBuilder<'a> {
     /// Constructor.
-    pub fn build(self) -> PusTcCreator<'a> {
+    pub fn build(self) -> Result<PusTcCreator<'a>, InvalidPayloadLengthError> {
         PusTcCreator::new(
             self.sp_header,
             self.sec_header,
@@ -1148,13 +1160,11 @@ mod tests {
     use alloc::string::ToString;
     use alloc::vec::Vec;
     use arbitrary_int::traits::Integer;
-    #[cfg(feature = "serde")]
-    use postcard::{from_bytes, to_allocvec};
 
     fn base_ping_tc_full_ctor() -> PusTcCreator<'static> {
         let sph = SpHeader::new_for_unseg_tc(u11::new(0x02), u14::new(0x34), 0);
         let tc_header = PusTcSecondaryHeader::new_simple(MessageTypeId::new(17, 1));
-        PusTcCreator::new_no_app_data(sph, tc_header, CreatorConfig::default())
+        PusTcCreator::new_no_app_data(sph, tc_header, CreatorConfig::default()).unwrap()
     }
 
     fn base_ping_tc_full_ctor_no_checksum() -> PusTcCreator<'static> {
@@ -1168,6 +1178,7 @@ mod tests {
                 has_checksum: false,
             },
         )
+        .unwrap()
     }
 
     fn base_ping_tc_simple_ctor() -> PusTcCreator<'static> {
@@ -1178,6 +1189,7 @@ mod tests {
             &[],
             CreatorConfig::default(),
         )
+        .unwrap()
     }
 
     fn base_ping_tc_with_builder(alt_api: bool) -> PusTcCreator<'static> {
@@ -1187,7 +1199,8 @@ mod tests {
                 .with_message_subtype_id(1)
                 .with_apid(u11::new(0x02))
                 .with_sequence_count(u14::new(0x34))
-                .build();
+                .build()
+                .unwrap();
         }
         PusTcBuilder::new()
             .with_service_type_id(17)
@@ -1195,6 +1208,7 @@ mod tests {
             .with_apid(u11::new(0x02))
             .with_sequence_count(u14::new(0x34))
             .build()
+            .unwrap()
     }
 
     fn base_ping_tc_simple_ctor_no_checksum() -> PusTcCreator<'static> {
@@ -1208,6 +1222,7 @@ mod tests {
                 has_checksum: false,
             },
         )
+        .unwrap()
     }
 
     fn base_ping_tc_simple_ctor_with_app_data(
@@ -1224,6 +1239,7 @@ mod tests {
                 has_checksum,
             },
         )
+        .unwrap()
     }
 
     #[test]
@@ -1409,7 +1425,8 @@ mod tests {
                 set_ccsds_len: false,
                 has_checksum: true,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(tc.data_len(), 0);
         tc.update_ccsds_data_len();
         assert_eq!(tc.data_len(), 6);
@@ -1737,15 +1754,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "serde")]
-    fn test_serialization_tc_serde() {
-        let pus_tc = base_ping_tc_simple_ctor();
-        let output = to_allocvec(&pus_tc).unwrap();
-        let output_converted_back: PusTcCreator = from_bytes(&output).unwrap();
-        assert_eq!(output_converted_back, pus_tc);
-    }
-
-    #[test]
     fn test_builder() {
         assert_eq!(base_ping_tc_with_builder(false), base_ping_tc_simple_ctor());
     }
@@ -1768,7 +1776,8 @@ mod tests {
             .with_ack_flags(AckFlags::new_with_raw_value(u4::new(0b1010)))
             .with_source_id(0x2f2f)
             .with_checksum(false)
-            .build();
+            .build()
+            .unwrap();
         assert_eq!(tc.seq_count().value(), 0x34);
         assert_eq!(tc.sequence_flags(), SequenceFlags::Unsegmented);
         assert_eq!(tc.apid().value(), 0x02);
@@ -1782,13 +1791,68 @@ mod tests {
         // A packet of 65536 to 65542 bytes states a length of 65529 to 65535 in its header.
         let header = SpHeader::new_from_apid(u11::new(1));
         let id = MessageTypeId::new(17, 1);
-        let empty = PusTcCreator::new_simple(header, id, &[], CreatorConfig::default());
+        let empty = PusTcCreator::new_simple(header, id, &[], CreatorConfig::default()).unwrap();
         for len in [65536, 65542] {
             let app_data = alloc::vec![0; len - empty.len_written()];
-            let tc = PusTcCreator::new_simple(header, id, &app_data, CreatorConfig::default());
+            let tc =
+                PusTcCreator::new_simple(header, id, &app_data, CreatorConfig::default()).unwrap();
             let raw = tc.to_vec().unwrap();
             assert_eq!(raw.len(), len);
             assert_eq!(PusTcReader::new(&raw).unwrap().app_data(), app_data);
         }
+    }
+
+    #[test]
+    fn test_reserved_app_data_too_long() {
+        let sph = SpHeader::new_for_unseg_tc(u11::new(0x02), u14::new(0x34), 0);
+        let sec_header = PusTcSecondaryHeader::new_simple(MessageTypeId::new(17, 1));
+        let max_len = CCSDS_HEADER_LEN + usize::from(u16::MAX) + 1;
+        let mut buf = alloc::vec![0; max_len + 1];
+        let overhead = PusTcCreatorWithReservedAppData::new(&mut buf, sph, sec_header, 0, true)
+            .unwrap()
+            .len_written();
+        let max_app_data_len = max_len - overhead;
+        let pus_tc =
+            PusTcCreatorWithReservedAppData::new(&mut buf, sph, sec_header, max_app_data_len, true)
+                .unwrap();
+        assert_eq!(pus_tc.len_written(), max_len);
+        assert_eq!(
+            PusTcCreatorWithReservedAppData::new(
+                &mut buf,
+                sph,
+                sec_header,
+                max_app_data_len + 1,
+                true
+            )
+            .err()
+            .unwrap(),
+            CcsdsPacketCreationError::InvalidPayloadLength(crate::InvalidPayloadLengthError(
+                max_app_data_len + 1
+            ))
+        );
+    }
+
+    #[test]
+    fn test_app_data_too_long() {
+        let max_len = CCSDS_HEADER_LEN + usize::from(u16::MAX) + 1;
+        let app_data = alloc::vec![0; max_len - base_ping_tc_simple_ctor().len_written() + 1];
+        let sph = SpHeader::new_for_unseg_tc(u11::new(0x02), u14::new(0x34), 0);
+        let id = MessageTypeId::new(17, 1);
+        let config = CreatorConfig::default();
+        let expected = crate::InvalidPayloadLengthError(app_data.len());
+        assert_eq!(
+            PusTcCreator::new_simple(sph, id, &app_data, config).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            PusTcCreator::builder()
+                .with_app_data(&app_data)
+                .build()
+                .unwrap_err(),
+            expected
+        );
+        let pus_tc = PusTcCreator::new_simple(sph, id, &app_data[1..], config).unwrap();
+        let mut buf = alloc::vec![0; max_len];
+        assert_eq!(pus_tc.write_to_slice(&mut buf).unwrap(), max_len);
     }
 }

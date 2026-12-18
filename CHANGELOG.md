@@ -60,12 +60,56 @@ in `fuzz/` and by mutation testing.
 - `CucTime::update_from_now` now updates the fraction. `set_fractional_resolution` now updates the
   P-field. `CucTime + Duration` now keeps the width of the counter.
 
+Writers cut the length of a packet that is too long for its length field to 16 bits and wrote the
+packet anyway. They now return an `InvalidPayloadLength` error instead.
+
+- The `PusTcCreatorWithReservedAppData` and `PusTmCreatorWithReservedSourceData` constructors of
+  PUS A and PUS C. They also no longer panic in a debug build.
+- The PUS A and PUS C `PusTcCreator` and `PusTmCreator`. Their constructors and builders, and for
+  PUS A also the setters for the source ID, the destination ID and the message counter, now refuse
+  a packet which is too long.
+- `NakPduCreatorWithReservedSeqReqsBuf::new`. It also checked the buffer against the cut length.
+- The `FileDataPduCreatorWithReservedDatafield` constructors. On 32 bit targets, the chunk
+  length was also cut to the size of `usize`.
+- `TransferFrameCreatorWithReservedData::new`.
+- The constructors of `FileDataPdu`, `MetadataPduCreator`, `FinishedPduCreator` and
+  `NakPduCreator` with a variable part: the file data, the options, the filestore responses and
+  the segment requests.
+- `TransferFrameCreator::new` and `PrimaryHeader::set_frame_len`. The setter also accepted a
+  frame length of 0 and stored it as 1.
+
 ## Changed
 
 - The fraction of `CucTime` is now read in units of 2^-8, 2^-16 or 2^-24 seconds, as it is written.
   It was read in units of 1/255, 1/65535 or 1/16777215 seconds.
 - `Ord` for `UnixTime` now compares seconds and nanoseconds, and takes the nanoseconds of a
   negative time as going forward, as the conversions to and from `chrono` do.
+- The writers with reserved data above now return a specific error for both a too small buffer
+  and a too long packet: `CcsdsPacketCreationError` for PUS, the new `PduCreationError` for the NAK
+  creator and the new `FrameCreationError` for USLP. They returned `ByteConversionError` before.
+- The constructors of the PUS A and PUS C `PusTcCreator` and `PusTmCreator`, and
+  `PusTcBuilder::build` and `PusTmBuilder::build`, now return a `Result` with an
+  `InvalidPayloadLengthError`. `PusTmCreator::new_simple` returns the new `PusTmCreationError`.
+- The PUS A setters `set_source_id`, `set_dest_id` and `set_msg_counter` now return a `Result`.
+- The `sec_header` field of both PUS A creators and of the PUS C `PusTmCreator` is private now. Use
+  the `sec_header` getter instead.
+- The PUS A and PUS C `PusTcCreator` and `PusTmCreator` no longer implement `Serialize` and
+  `Deserialize`. Deserializing skipped the length checks. Serialize the written packet instead.
+- The `FileDataPduCreatorWithReservedDatafield` constructors now take the chunk length as
+  `file_chunk_len: u16` instead of `file_data_len: u64`, and return
+  `Result<Self, InvalidPayloadLengthError>`.
+- `FileDataPduCreatorWithReservedDatafield` no longer implements `Serialize` and `Deserialize`.
+  Deserializing skipped the length check of the constructor.
+- `FileDataPdu::new`, `new_with_seg_metadata` and `new_no_seg_metadata`, `MetadataPduCreator::new`
+  and `new_with_opts`, and `FinishedPduCreator::new` now return
+  `Result<Self, InvalidPayloadLengthError>`.
+- `NakPduCreator::new`, `new_normal_file_size` and `new_large_file_size` now return the new
+  `NakPduCreationError`, which also holds the scope error they returned before.
+- `FileDataPdu` no longer implements `Serialize` and `Deserialize`.
+- `TransferFrameCreator::new` now returns `Result<Self, InvalidPayloadLengthError>`.
+  `PrimaryHeader::set_frame_len` now returns `Result<(), InvalidFrameLengthError>`.
+- `InvalidPayloadLengthError` now implements `Copy`, `Clone`, `PartialEq` and `Eq`, and has a
+  `payload_len` getter. `PusError` and `PduError` have a new `InvalidPayloadLength` variant.
 
 # [v0.19.0] 2026-10-28
 

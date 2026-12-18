@@ -99,6 +99,7 @@ impl<'src_name, 'dest_name, 'opts> MetadataPduCreator<'src_name, 'dest_name, 'op
             dest_file_name,
             &[],
         )
+        .expect("two file names of at most 255 bytes always fit")
     }
 
     /// Constructor for a metadata PDU with options.
@@ -108,7 +109,7 @@ impl<'src_name, 'dest_name, 'opts> MetadataPduCreator<'src_name, 'dest_name, 'op
         src_file_name: Lv<'src_name>,
         dest_file_name: Lv<'dest_name>,
         options: &'opts [u8],
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         Self::new(
             pdu_header,
             metadata_params,
@@ -119,13 +120,15 @@ impl<'src_name, 'dest_name, 'opts> MetadataPduCreator<'src_name, 'dest_name, 'op
     }
 
     /// Generic constructor for a metadata PDU.
+    ///
+    /// The options must fit into the PDU data field together with the other fields.
     pub fn new(
         mut pdu_header: PduHeader,
         metadata_params: MetadataGenericParams,
         src_file_name: Lv<'src_name>,
         dest_file_name: Lv<'dest_name>,
         options: &'opts [u8],
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         pdu_header.pdu_type = PduType::FileDirective;
         pdu_header.pdu_conf.direction = Direction::TowardsReceiver;
         let mut pdu = Self {
@@ -135,8 +138,9 @@ impl<'src_name, 'dest_name, 'opts> MetadataPduCreator<'src_name, 'dest_name, 'op
             dest_file_name,
             options,
         };
-        pdu.pdu_header.pdu_datafield_len = pdu.calc_pdu_datafield_len() as u16;
-        pdu
+        pdu.pdu_header.pdu_datafield_len =
+            super::datafield_len_field(pdu.calc_pdu_datafield_len())?;
+        Ok(pdu)
     }
 
     /// Metadata generic parameters.
@@ -472,7 +476,8 @@ mod tests {
                 src_filename,
                 dest_filename,
                 opts,
-            ),
+            )
+            .unwrap(),
         )
     }
 
@@ -922,5 +927,35 @@ mod tests {
     fn metadata_without_dest_name_with_trailing_bytes() {
         let metadata_without_dest_name = &[0x20, 0, 7, 0, 1, 0, 2, 7, 0, 0, 0, 0, 0, 0, 1, 0x61];
         assert!(MetadataPduReader::from_bytes(metadata_without_dest_name).is_err());
+    }
+
+    #[test]
+    fn test_options_too_long() {
+        let pdu_header = PduHeader::new_for_file_directive(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let params = MetadataGenericParams::new(false, ChecksumType::Crc32, 0x1010);
+        let src_name = Lv::new_from_str(SRC_FILENAME).unwrap();
+        let dest_name = Lv::new_from_str(DEST_FILENAME).unwrap();
+        let base_len = MetadataPduCreator::new_no_opts(pdu_header, params, src_name, dest_name)
+            .pdu_header()
+            .pdu_datafield_len;
+        let options = alloc::vec![0; usize::from(u16::MAX - base_len) + 1];
+        let pdu = MetadataPduCreator::new_with_opts(
+            pdu_header,
+            params,
+            src_name,
+            dest_name,
+            &options[1..],
+        )
+        .unwrap();
+        assert_eq!(pdu.pdu_header().pdu_datafield_len, u16::MAX);
+        assert!(pdu.to_vec().is_ok());
+        assert_eq!(
+            MetadataPduCreator::new_with_opts(pdu_header, params, src_name, dest_name, &options)
+                .unwrap_err(),
+            crate::InvalidPayloadLengthError(usize::from(u16::MAX) + 1)
+        );
     }
 }
