@@ -185,6 +185,18 @@ pub enum PfcReal {
     DoubleMilStd = 4,
 }
 
+/// Errors when creating a PUS TM packet with a timestamp.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PusTmCreationError {
+    /// Writing the timestamp failed.
+    #[error("timestamp error: {0}")]
+    Timestamp(#[from] crate::time::TimestampError),
+    /// The packet is too long for the CCSDS data length field.
+    #[error("pus tm creation error: {0}")]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
+
 /// Generic PUS error.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -202,6 +214,20 @@ pub enum PusError {
     /// Raised when converting to and from raw byte slices
     #[error("pus error: {0}")]
     ByteConversion(#[from] ByteConversionError),
+    /// The packet is too long for the CCSDS data length field.
+    #[error("pus error: {0}")]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
+
+impl From<crate::CcsdsPacketCreationError> for PusError {
+    fn from(value: crate::CcsdsPacketCreationError) -> Self {
+        match value {
+            crate::CcsdsPacketCreationError::ByteConversion(e) => Self::ByteConversion(e),
+            crate::CcsdsPacketCreationError::InvalidPayloadLength(e) => {
+                Self::InvalidPayloadLength(e)
+            }
+        }
+    }
 }
 
 /// Message type ID field.

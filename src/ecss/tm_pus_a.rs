@@ -24,7 +24,7 @@
 //!     SpHeader::new_from_apid(u11::new(0x02)),
 //!     PusTmSecondaryHeader::new_simple(17, 2, &time_buf),
 //!     true
-//! );
+//! ).expect("packet is too long");
 //! println!("{:?}", ping_tm);
 //! assert_eq!(ping_tm.service_type_id(), 17);
 //! assert_eq!(ping_tm.message_subtype_id(), 2);
@@ -47,6 +47,7 @@
 //! assert_eq!(ping_tm_reader.timestamp(), &time_buf);
 //! ```
 use crate::crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE};
+use crate::ecss::PusTmCreationError;
 use crate::ecss::tm::IsPusTelemetry;
 use crate::ecss::{
     CrcType, MessageTypeId, PusError, PusPacket, PusVersion, WritablePusPacket, calc_pus_crc16,
@@ -58,6 +59,7 @@ use crate::{
     ByteConversionError, CCSDS_HEADER_LEN, CcsdsPacket, MAX_APID, PacketType, SequenceFlags,
     SpHeader,
 };
+use crate::{CcsdsPacketCreationError, InvalidPayloadLengthError};
 use arbitrary_int::traits::Integer;
 use arbitrary_int::{u3, u4, u11, u14};
 use core::mem::size_of;
@@ -69,7 +71,7 @@ use zerocopy::{FromBytes, IntoBytes};
 use alloc::vec::Vec;
 use delegate::delegate;
 
-use crate::time::{TimeWriter, TimestampError};
+use crate::time::TimeWriter;
 
 use super::verify_crc16_ccitt_false_from_raw_to_pus_error_no_table;
 
@@ -326,9 +328,8 @@ impl GenericPusTmSecondaryHeader for PusTmSecondaryHeader<'_> {
 /// This class models the PUS C telemetry packet. It is the primary data structure to generate the
 /// raw byte representation of PUS telemetry.
 ///
-/// This class also derives the [serde::Serialize] and [serde::Deserialize] trait if the [serde]
-/// feature is used which allows to send around TM packets in a raw byte format using a serde
-/// provider like [postcard](https://docs.rs/postcard/latest/postcard/).
+/// A creator always fits into the CCSDS data length field: the constructors and the setters which
+/// change the length refuse a packet which is too long.
 ///
 /// There is no spare bytes support yet.
 ///
@@ -337,14 +338,11 @@ impl GenericPusTmSecondaryHeader for PusTmSecondaryHeader<'_> {
 /// * `'time` - This is the lifetime of the user provided timestamp.
 /// * `'src_data` - This is the lifetime of the user provided source data.
 #[derive(Eq, Debug, Copy, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PusTmCreator<'time, 'src_data> {
     /// Space packet header.
     pub sp_header: SpHeader,
-    /// PUS TM secondary header.
-    #[cfg_attr(feature = "serde", serde(borrow))]
-    pub sec_header: PusTmSecondaryHeader<'time>,
+    sec_header: PusTmSecondaryHeader<'time>,
     source_data: &'src_data [u8],
     /// If this is set to false, a manual call to [Self::calc_own_crc16] or
     /// [Self::update_packet_fields] is necessary for the serialized or cached CRC16 to be valid.
@@ -370,7 +368,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
         sec_header: PusTmSecondaryHeader<'time>,
         source_data: &'src_data [u8],
         set_ccsds_len: bool,
-    ) -> Self {
+    ) -> Result<Self, InvalidPayloadLengthError> {
         sp_header.set_packet_type(PacketType::Tm);
         sp_header.set_sec_header_flag();
         let mut pus_tm = Self {
@@ -379,10 +377,11 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
             sec_header,
             calc_crc_on_serialization: true,
         };
+        let data_len = crate::data_len_field(pus_tm.len_written(), source_data.len())?;
         if set_ccsds_len {
-            pus_tm.update_ccsds_data_len();
+            pus_tm.sp_header.data_len = data_len;
         }
-        pus_tm
+        Ok(pus_tm)
     }
 
     /// Simple constructor which builds the [PusTmSecondaryHeader] internally from the
@@ -396,11 +395,16 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
         stamp_buf: &'time mut [u8],
         source_data: &'src_data [u8],
         set_ccsds_len: bool,
-    ) -> Result<Self, TimestampError> {
+    ) -> Result<Self, PusTmCreationError> {
         let stamp_size = time_provider.write_to_slice(stamp_buf)?;
         let sec_header =
             PusTmSecondaryHeader::new_simple(service, subservice, &stamp_buf[0..stamp_size]);
-        Ok(Self::new(sp_header, sec_header, source_data, set_ccsds_len))
+        Ok(Self::new(
+            sp_header,
+            sec_header,
+            source_data,
+            set_ccsds_len,
+        )?)
     }
 
     /// Constructor for PUS TM packets without source data.
@@ -409,8 +413,14 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
         sp_header: SpHeader,
         sec_header: PusTmSecondaryHeader<'time>,
         set_ccsds_len: bool,
-    ) -> Self {
+    ) -> Result<Self, InvalidPayloadLengthError> {
         Self::new(sp_header, sec_header, &[], set_ccsds_len)
+    }
+
+    /// Secondary header.
+    #[inline]
+    pub fn sec_header(&self) -> &PusTmSecondaryHeader<'time> {
+        &self.sec_header
     }
 
     /// Raw timestamp slice.
@@ -426,15 +436,35 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     }
 
     /// Set the destination ID.
-    #[inline]
-    pub fn set_dest_id(&mut self, dest_id: Option<UnsignedByteField>) {
-        self.sec_header.dest_id = dest_id;
+    ///
+    /// A destination ID makes the packet longer. If it would no longer fit into the CCSDS data
+    /// length field, the destination ID is not set and an error is returned.
+    pub fn set_dest_id(
+        &mut self,
+        dest_id: Option<UnsignedByteField>,
+    ) -> Result<(), InvalidPayloadLengthError> {
+        let mut changed = *self;
+        changed.sec_header.dest_id = dest_id;
+        self.replace_if_writable(changed)
     }
 
     /// Set the message counter for the current service ID.
-    #[inline]
-    pub fn set_msg_counter(&mut self, msg_counter: Option<u8>) {
-        self.sec_header.msg_counter = msg_counter
+    ///
+    /// A message counter makes the packet longer. If it would no longer fit into the CCSDS data
+    /// length field, the message counter is not set and an error is returned.
+    pub fn set_msg_counter(
+        &mut self,
+        msg_counter: Option<u8>,
+    ) -> Result<(), InvalidPayloadLengthError> {
+        let mut changed = *self;
+        changed.sec_header.msg_counter = msg_counter;
+        self.replace_if_writable(changed)
+    }
+
+    fn replace_if_writable(&mut self, changed: Self) -> Result<(), InvalidPayloadLengthError> {
+        crate::data_len_field(changed.len_written(), self.source_data.len())?;
+        *self = changed;
+        Ok(())
     }
 
     sp_header_impls!();
@@ -446,6 +476,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     /// is set correctly
     #[inline]
     pub fn update_ccsds_data_len(&mut self) {
+        // The constructor and the setters keep the length in range.
         self.sp_header.data_len =
             (self.len_written() - size_of::<crate::zc::SpHeader>() - 1) as u16;
     }
@@ -715,19 +746,25 @@ impl<'buf> PusTmCreatorWithReservedSourceData<'buf> {
         mut sp_header: SpHeader,
         sec_header: PusTmSecondaryHeader,
         src_data_len: usize,
-    ) -> Result<Self, ByteConversionError> {
+    ) -> Result<Self, CcsdsPacketCreationError> {
         sp_header.set_packet_type(PacketType::Tm);
         sp_header.set_sec_header_flag();
         let len_written =
             PUS_TM_MIN_LEN_WITHOUT_SOURCE_DATA + sec_header.timestamp.len() + src_data_len;
+        sp_header.data_len = crate::data_len_field(len_written, src_data_len)?;
         if len_written > buf.len() {
             return Err(ByteConversionError::ToSliceTooSmall {
                 found: buf.len(),
                 expected: len_written,
-            });
+            }
+            .into());
         }
-        sp_header.data_len = len_written as u16 - size_of::<crate::zc::SpHeader>() as u16 - 1;
-        Self::write_to_slice_partially(buf, sp_header, sec_header, src_data_len)
+        Ok(Self::write_to_slice_partially(
+            buf,
+            sp_header,
+            sec_header,
+            src_data_len,
+        )?)
     }
 
     fn write_to_slice_partially(
@@ -1287,7 +1324,7 @@ mod tests {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let mut tm_header = PusTmSecondaryHeader::new_simple(17, 2, timestamp);
         tm_header.dest_id = dest_id;
-        PusTmCreator::new_no_source_data(sph, tm_header, true)
+        PusTmCreator::new_no_source_data(sph, tm_header, true).unwrap()
     }
 
     fn ping_reply_with_data_and_additional_fields<'a, 'b>(
@@ -1298,19 +1335,19 @@ mod tests {
     ) -> PusTmCreator<'a, 'b> {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let tm_header = PusTmSecondaryHeader::new(17, 2, msg_counter, dest_id, timestamp, 0);
-        PusTmCreator::new(sph, tm_header, data, true)
+        PusTmCreator::new(sph, tm_header, data, true).unwrap()
     }
 
     fn ping_reply_with_data<'a, 'b>(data: &'b [u8], timestamp: &'a [u8]) -> PusTmCreator<'a, 'b> {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let tm_header = PusTmSecondaryHeader::new_simple(17, 2, timestamp);
-        PusTmCreator::new(sph, tm_header, data, true)
+        PusTmCreator::new(sph, tm_header, data, true).unwrap()
     }
 
     fn base_hk_reply<'a, 'b>(timestamp: &'a [u8], src_data: &'b [u8]) -> PusTmCreator<'a, 'b> {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let tc_header = PusTmSecondaryHeader::new_simple(3, 5, timestamp);
-        PusTmCreator::new(sph, tc_header, src_data, true)
+        PusTmCreator::new(sph, tc_header, src_data, true).unwrap()
     }
 
     fn dummy_timestamp() -> &'static [u8] {
@@ -1558,8 +1595,8 @@ mod tests {
         let timestamp = dummy_timestamp();
         let mut pus_tm = ping_reply_no_data(timestamp, None);
         let u16_dest_id = UnsignedByteFieldU16::new(0x7fff).into();
-        pus_tm.set_dest_id(Some(u16_dest_id));
-        pus_tm.set_msg_counter(Some(0x1f));
+        pus_tm.set_dest_id(Some(u16_dest_id)).unwrap();
+        pus_tm.set_msg_counter(Some(0x1f)).unwrap();
         assert_eq!(pus_tm.dest_id(), Some(u16_dest_id));
         assert_eq!(pus_tm.msg_counter(), Some(0x1f));
         pus_tm.set_apid(u11::new(0x7ff));
@@ -1744,7 +1781,7 @@ mod tests {
     fn test_manual_field_update() {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let tc_header = PusTmSecondaryHeader::new_simple(17, 2, dummy_timestamp());
-        let mut tm = PusTmCreator::new_no_source_data(sph, tc_header, false);
+        let mut tm = PusTmCreator::new_no_source_data(sph, tc_header, false).unwrap();
         tm.calc_crc_on_serialization = false;
         assert_eq!(tm.data_len(), 0x00);
         let mut buf: [u8; 32] = [0; 32];
@@ -2086,21 +2123,6 @@ mod tests {
 
     #[test]
     #[cfg(feature = "serde")]
-    fn test_serialization_creator_serde() {
-        let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
-        let time_provider = CdsTime::new_with_u16_days(0, 0);
-        let mut stamp_buf: [u8; 8] = [0; 8];
-        let pus_tm =
-            PusTmCreator::new_simple(sph, 17, 2, &time_provider, &mut stamp_buf, &[], true)
-                .unwrap();
-
-        let output = to_allocvec(&pus_tm).unwrap();
-        let output_converted_back: PusTmCreator = from_bytes(&output).unwrap();
-        assert_eq!(output_converted_back, pus_tm);
-    }
-
-    #[test]
-    #[cfg(feature = "serde")]
     fn test_serialization_reader_serde() {
         let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
         let time_provider = CdsTime::new_with_u16_days(0, 0);
@@ -2161,5 +2183,63 @@ mod tests {
             assert_eq!(tm.sec_header.dest_id, Some(id));
             assert_eq!(tm.source_data()[0], 0xAA);
         }
+    }
+
+    #[test]
+    fn test_reserved_source_data_too_long() {
+        let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
+        let sec_header = PusTmSecondaryHeader::new_simple(17, 2, &[]);
+        let max_len = CCSDS_HEADER_LEN + usize::from(u16::MAX) + 1;
+        let mut buf = alloc::vec![0; max_len + 1];
+        let overhead = PusTmCreatorWithReservedSourceData::new(&mut buf, sph, sec_header, 0)
+            .unwrap()
+            .len_written();
+        let max_src_data_len = max_len - overhead;
+        let pus_tm =
+            PusTmCreatorWithReservedSourceData::new(&mut buf, sph, sec_header, max_src_data_len)
+                .unwrap();
+        assert_eq!(pus_tm.len_written(), max_len);
+        assert_eq!(
+            PusTmCreatorWithReservedSourceData::new(
+                &mut buf,
+                sph,
+                sec_header,
+                max_src_data_len + 1
+            )
+            .err()
+            .unwrap(),
+            CcsdsPacketCreationError::InvalidPayloadLength(crate::InvalidPayloadLengthError(
+                max_src_data_len + 1
+            ))
+        );
+    }
+
+    #[test]
+    fn test_source_data_too_long() {
+        let max_len = CCSDS_HEADER_LEN + usize::from(u16::MAX) + 1;
+        let src_data = alloc::vec![0; max_len - ping_reply_no_data(&[], None).len_written() + 1];
+        let sph = SpHeader::new_for_unseg_tm(u11::new(0x123), u14::new(0x234), 0);
+        let sec_header = PusTmSecondaryHeader::new_simple(17, 2, &[]);
+        assert_eq!(
+            PusTmCreator::new(sph, sec_header, &src_data, true).unwrap_err(),
+            crate::InvalidPayloadLengthError(src_data.len())
+        );
+        let src_data = &src_data[1..];
+        let mut pus_tm = PusTmCreator::new(sph, sec_header, src_data, true).unwrap();
+        let mut buf = alloc::vec![0; max_len];
+        assert_eq!(pus_tm.write_to_slice(&mut buf).unwrap(), max_len);
+        // A destination ID or a message counter makes the packet too long, so the creator stays
+        // as it was.
+        let expected = crate::InvalidPayloadLengthError(src_data.len());
+        assert_eq!(
+            pus_tm
+                .set_dest_id(Some(UnsignedByteField::new(2, 5)))
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(pus_tm.set_msg_counter(Some(1)).unwrap_err(), expected);
+        assert_eq!(pus_tm.sec_header().dest_id, None);
+        assert_eq!(pus_tm.sec_header().msg_counter, None);
+        assert_eq!(pus_tm.write_to_slice(&mut buf).unwrap(), max_len);
     }
 }

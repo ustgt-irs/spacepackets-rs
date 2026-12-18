@@ -2,7 +2,7 @@
 use arbitrary_int::{u3, u4, u6, u11};
 use spacepackets::cfdp::lv::Lv;
 use spacepackets::cfdp::pdu::{
-    CommonPduConfig, PduHeader, WritablePduPacket,
+    CfdpPdu, CommonPduConfig, PduHeader, WritablePduPacket,
     eof::EofPdu,
     file_data::{FileDataPdu, RecordContinuationState, SegmentMetadata},
     finished::{DeliveryCode, FileStatus, FinishedPduCreator, FinishedPduReader},
@@ -50,11 +50,18 @@ fn pdu_header(data: &mut Take) -> PduHeader {
     PduHeader::new_for_file_directive(conf, 0)
 }
 
-/// What was written, if its length field can state so much. The creators cut the length of longer
-/// packets to 16 bits and write them all the same, which is known.
-fn statable<E>(written: Result<Vec<u8>, E>) -> Option<Vec<u8>> {
-    written.ok().filter(|w| w.len() <= usize::from(u16::MAX))
+/// The longest space packet: the header and a data field of up to 65536 bytes.
+const MAX_SPACE_PACKET_LEN: usize = 6 + 65_536;
+
+/// The PDU data field length field has 16 bits.
+const MAX_PDU_DATAFIELD_LEN: usize = u16::MAX as usize;
+
+fn datafield_len(pdu: &impl CfdpPdu) -> usize {
+    usize::from(pdu.pdu_header().pdu_datafield_len())
 }
+
+/// The frame length field holds the frame length minus one.
+const MAX_FRAME_LEN: usize = u16::MAX as usize + 1;
 
 /// Fuzz target for the creators. Builds a packet from parameters taken from the input, then
 /// reads it back.
@@ -91,10 +98,14 @@ pub fn creators(data: &[u8]) {
         1 => {
             // PUS C telecommand.
             let id = MessageTypeId::new(data.byte(), data.byte());
-            let packet = tc::PusTcCreator::new_simple(header, id, &payload, config);
-            let Some(written) = statable(packet.to_vec()) else {
+            let empty = tc::PusTcCreator::new_simple(header, id, &[], config).unwrap();
+            let fits = empty.len_written() + payload.len() <= MAX_SPACE_PACKET_LEN;
+            let Ok(packet) = tc::PusTcCreator::new_simple(header, id, &payload, config) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = packet.to_vec().unwrap();
             let read = tc::PusTcReader::new_no_checksum_verification(&written, checksum).unwrap();
             assert_eq!(read, packet);
         }
@@ -102,10 +113,14 @@ pub fn creators(data: &[u8]) {
             // PUS C telemetry with a timestamp of 0 to 15 bytes.
             let id = MessageTypeId::new(data.byte(), data.byte());
             let sec = tm::PusTmSecondaryHeader::new(id, 1, 2, &timestamp);
-            let packet = tm::PusTmCreator::new(header, sec, &payload, config);
-            let Some(written) = statable(packet.to_vec()) else {
+            let empty = tm::PusTmCreator::new(header, sec, &[], config).unwrap();
+            let fits = empty.len_written() + payload.len() <= MAX_SPACE_PACKET_LEN;
+            let Ok(packet) = tm::PusTmCreator::new(header, sec, &payload, config) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = packet.to_vec().unwrap();
             let config = tm::ReaderConfig {
                 timestamp_len: timestamp.len(),
                 has_checksum: checksum,
@@ -123,10 +138,15 @@ pub fn creators(data: &[u8]) {
             let Some(metadata) = metadata.map_or(Some(None), |m| m.map(Some)) else {
                 return;
             };
-            let pdu = FileDataPdu::new(header, metadata, u64::from(data.byte()), &payload);
-            let Some(written) = statable(WritablePduPacket::to_vec(&pdu)) else {
+            let offset = u64::from(data.byte());
+            let empty = FileDataPdu::new(header, metadata, offset, &[]).unwrap();
+            let fits = datafield_len(&empty) + payload.len() <= MAX_PDU_DATAFIELD_LEN;
+            let Ok(pdu) = FileDataPdu::new(header, metadata, offset, &payload) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = WritablePduPacket::to_vec(&pdu).unwrap();
             assert_eq!(FileDataPdu::from_bytes(&written).unwrap(), pdu);
         }
         4 => {
@@ -140,10 +160,14 @@ pub fn creators(data: &[u8]) {
                 u64::from(data.byte()),
             );
             let header = pdu_header(&mut data);
-            let pdu = MetadataPduCreator::new(header, params, source, dest, &payload);
-            let Some(written) = statable(pdu.to_vec()) else {
+            let empty = MetadataPduCreator::new_no_opts(header, params, source, dest);
+            let fits = datafield_len(&empty) + payload.len() <= MAX_PDU_DATAFIELD_LEN;
+            let Ok(pdu) = MetadataPduCreator::new(header, params, source, dest, &payload) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = pdu.to_vec().unwrap();
             let read = MetadataPduReader::from_bytes(&written).unwrap();
             assert_eq!(read.src_file_name(), source);
             assert_eq!(read.dest_file_name(), dest);
@@ -167,17 +191,25 @@ pub fn creators(data: &[u8]) {
             let fault = data
                 .bool()
                 .then(|| EntityIdTlv::new(UnsignedByteField::new(2, 9)));
-            let pdu = FinishedPduCreator::new(
-                pdu_header(&mut data),
-                ConditionCode::FileSizeError,
-                DeliveryCode::Complete,
-                FileStatus::Retained,
-                &responses,
-                fault,
-            );
-            let Some(written) = statable(pdu.to_vec()) else {
+            let header = pdu_header(&mut data);
+            let new = |responses| {
+                FinishedPduCreator::new(
+                    header,
+                    ConditionCode::FileSizeError,
+                    DeliveryCode::Complete,
+                    FileStatus::Retained,
+                    responses,
+                    fault,
+                )
+            };
+            let responses_len = responses.len() * response.len_full();
+            let fits = datafield_len(&new(&[]).unwrap()) + responses_len <= MAX_PDU_DATAFIELD_LEN;
+            let Ok(pdu) = new(&responses) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = pdu.to_vec().unwrap();
             let read = FinishedPduReader::from_bytes(&written).unwrap();
             assert_eq!(read.fs_responses_iter().count(), responses.len());
             assert_eq!(read.fault_location(), fault);
@@ -187,18 +219,33 @@ pub fn creators(data: &[u8]) {
             // with none.
             let small = vec![(1, 2); payload.len()];
             let large = vec![(1, 2); payload.len()];
-            let requests = match data.byte() % 3 {
-                0 => None,
-                1 => Some(SegmentRequests::U32Pairs(&small)),
-                _ => Some(SegmentRequests::U64Pairs(&large)),
+            let (requests, no_requests, pair_len) = match data.byte() % 3 {
+                0 => (None, None, 0),
+                1 => (
+                    Some(SegmentRequests::U32Pairs(&small)),
+                    Some(SegmentRequests::U32Pairs(&[])),
+                    8,
+                ),
+                _ => (
+                    Some(SegmentRequests::U64Pairs(&large)),
+                    Some(SegmentRequests::U64Pairs(&[])),
+                    16,
+                ),
             };
             let end = u64::from(data.byte()) << (data.byte() % 40);
-            let Ok(pdu) = NakPduCreator::new(pdu_header(&mut data), 0, end, requests) else {
+            let header = pdu_header(&mut data);
+            let Ok(empty) = NakPduCreator::new(header, 0, end, no_requests) else {
+                assert!(NakPduCreator::new(header, 0, end, requests).is_err());
                 return;
             };
-            let Some(written) = statable(pdu.to_vec()) else {
+            let requests_len = requests.as_ref().map_or(0, |_| payload.len() * pair_len);
+            let fits = datafield_len(&empty) + requests_len <= MAX_PDU_DATAFIELD_LEN;
+            let Ok(pdu) = NakPduCreator::new(header, 0, end, requests) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = pdu.to_vec().unwrap();
             let read = NakPduReader::from_bytes(&written).unwrap();
             assert_eq!(read.end_of_scope(), end);
             assert_eq!(read.num_segment_reqs(), pdu.num_segment_reqs());
@@ -211,7 +258,9 @@ pub fn creators(data: &[u8]) {
                 .then(|| EntityIdTlv::new(UnsignedByteField::new(2, 9)));
             let code = ConditionCode::FileSizeError;
             let pdu = EofPdu::new(pdu_header(&mut data), code, 7, size, fault);
-            let Some(written) = statable(pdu.to_vec()) else {
+            // The file size is only checked against the file flag when writing.
+            let Ok(written) = pdu.to_vec() else {
+                assert!(pdu.file_flag() == LargeFileFlag::Normal && size > u64::from(u32::MAX));
                 return;
             };
             assert_eq!(EofPdu::from_bytes(&written).unwrap(), pdu);
@@ -235,10 +284,15 @@ pub fn creators(data: &[u8]) {
             )
             .unwrap();
             let control = data.bool().then_some(0x0102_0304);
-            let frame = TransferFrameCreator::new(header, field, &payload, control, checksum);
-            let Some(written) = statable(Ok::<_, ()>(frame.to_vec())) else {
+            let new = |data| TransferFrameCreator::new(header, field, data, control, checksum);
+            let empty = new(&[]).unwrap();
+            let fits = empty.len_written() + payload.len() <= MAX_FRAME_LEN;
+            let Ok(frame) = new(&payload) else {
+                assert!(!fits);
                 return;
             };
+            assert!(fits);
+            let written = frame.to_vec();
             let read = TransferFrameReader::from_bytes(&written, checksum).unwrap();
             assert_eq!(read.data(), payload);
             assert_eq!(read.operational_control_field(), control);

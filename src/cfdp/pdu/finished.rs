@@ -93,6 +93,7 @@ impl<'fs_responses> FinishedPduCreator<'fs_responses> {
             &[],
             None,
         )
+        .expect("a finished PDU without filestore responses always fits")
     }
 
     /// Constructor where the fault location is provided.
@@ -111,9 +112,12 @@ impl<'fs_responses> FinishedPduCreator<'fs_responses> {
             &[],
             Some(fault_location),
         )
+        .expect("a finished PDU without filestore responses always fits")
     }
 
     /// Generic constructor.
+    ///
+    /// The filestore responses must fit into the PDU data field together with the other fields.
     pub fn new(
         mut pdu_header: PduHeader,
         condition_code: ConditionCode,
@@ -125,7 +129,7 @@ impl<'fs_responses> FinishedPduCreator<'fs_responses> {
             'fs_responses,
         >],
         fault_location: Option<EntityIdTlv>,
-    ) -> Self {
+    ) -> Result<Self, crate::InvalidPayloadLengthError> {
         pdu_header.pdu_type = PduType::FileDirective;
         // Enforce correct direction bit.
         pdu_header.pdu_conf.direction = Direction::TowardsSender;
@@ -137,8 +141,9 @@ impl<'fs_responses> FinishedPduCreator<'fs_responses> {
             fs_responses,
             fault_location,
         };
-        finished_pdu.pdu_header.pdu_datafield_len = finished_pdu.calc_pdu_datafield_len() as u16;
-        finished_pdu
+        finished_pdu.pdu_header.pdu_datafield_len =
+            super::datafield_len_field(finished_pdu.calc_pdu_datafield_len())?;
+        Ok(finished_pdu)
     }
 
     /// PDU header.
@@ -742,7 +747,8 @@ mod tests {
             FileStatus::DiscardDeliberately,
             fs_responses,
             Some(entity_id_tlv),
-        );
+        )
+        .unwrap();
         let finished_pdu_vec = finished_pdu.to_vec().unwrap();
         let finished_pdu_deserialized = FinishedPduReader::from_bytes(&finished_pdu_vec).unwrap();
         assert_eq!(finished_pdu_deserialized, finished_pdu);
@@ -779,7 +785,8 @@ mod tests {
             FileStatus::DiscardDeliberately,
             fs_responses,
             None,
-        );
+        )
+        .unwrap();
         let finished_pdu_vec = finished_pdu.to_vec().unwrap();
         let finished_pdu_deserialized = FinishedPduReader::from_bytes(&finished_pdu_vec).unwrap();
         assert_eq!(finished_pdu_deserialized, finished_pdu);
@@ -791,5 +798,39 @@ mod tests {
         let buf = [0x28, 0, 4, 0, 1, 0, 2, 5, 0x20, 1, 1, 0];
         assert!(FinishedPduReader::from_bytes(&buf[..11]).is_err());
         assert!(FinishedPduReader::from_bytes(&buf).is_err());
+    }
+
+    #[test]
+    fn test_fs_responses_too_long() {
+        let name = alloc::string::String::from_utf8(alloc::vec![b'a'; 200]).unwrap();
+        let fs_response = FilestoreResponseTlv::new_no_filestore_message(
+            crate::cfdp::tlv::FilestoreActionCode::CreateFile,
+            0,
+            Lv::new_from_str(&name).unwrap(),
+            None,
+        )
+        .unwrap();
+        // The data field has the directive code and the status byte.
+        let max_responses = (usize::from(u16::MAX) - 2) / fs_response.len_full();
+        let fs_responses = alloc::vec![fs_response; max_responses + 1];
+        let pdu_header = PduHeader::new_for_file_directive(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let new = |fs_responses| {
+            FinishedPduCreator::new(
+                pdu_header,
+                ConditionCode::NoError,
+                DeliveryCode::Complete,
+                FileStatus::Retained,
+                fs_responses,
+                None,
+            )
+        };
+        assert!(new(&fs_responses[1..]).unwrap().to_vec().is_ok());
+        assert_eq!(
+            new(&fs_responses).unwrap_err(),
+            crate::InvalidPayloadLengthError(2 + (max_responses + 1) * fs_response.len_full())
+        );
     }
 }

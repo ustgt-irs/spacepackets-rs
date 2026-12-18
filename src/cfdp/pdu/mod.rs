@@ -104,6 +104,40 @@ pub enum PduError {
     /// Error handling a TLV field.
     #[error("PDU error: {0}")]
     TlvLv(#[from] TlvLvError),
+    /// The PDU data field is too long for the PDU data field length field.
+    #[error("PDU error: {0}")]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
+
+/// Errors when creating a PDU in a provided buffer.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PduCreationError {
+    /// Byte conversion error.
+    #[error("byte conversion error: {0}")]
+    ByteConversion(#[from] ByteConversionError),
+    /// The PDU data field is too long for the PDU data field length field.
+    #[error("PDU creation error: {0}")]
+    InvalidPayloadLength(#[from] crate::InvalidPayloadLengthError),
+}
+
+impl From<PduCreationError> for PduError {
+    fn from(value: PduCreationError) -> Self {
+        match value {
+            PduCreationError::ByteConversion(e) => Self::ByteConversion(e),
+            PduCreationError::InvalidPayloadLength(e) => Self::InvalidPayloadLength(e),
+        }
+    }
+}
+
+impl From<nak::NakPduCreationError> for PduError {
+    fn from(value: nak::NakPduCreationError) -> Self {
+        match value {
+            nak::NakPduCreationError::InvalidScope(e) => Self::InvalidStartOrEndOfScope(e),
+            nak::NakPduCreationError::InvalidPayloadLength(e) => Self::InvalidPayloadLength(e),
+        }
+    }
 }
 
 impl From<InvalidAckedDirectiveCodeError> for PduError {
@@ -719,6 +753,13 @@ pub(crate) fn generic_length_checks_pdu_deserialization(
         });
     }
     Ok(())
+}
+
+/// The PDU data field length field for a data field of `datafield_len` bytes.
+pub(crate) fn datafield_len_field(
+    datafield_len: usize,
+) -> Result<u16, crate::InvalidPayloadLengthError> {
+    u16::try_from(datafield_len).map_err(|_| crate::InvalidPayloadLengthError(datafield_len))
 }
 
 pub(crate) fn add_pdu_crc(buf: &mut [u8], mut current_idx: usize) -> usize {

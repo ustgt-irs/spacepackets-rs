@@ -149,14 +149,22 @@ pub enum ZeroCopyError {
 }
 
 /// Invalid payload length which is bounded by [u16::MAX]
-#[derive(thiserror::Error, Debug)]
+#[derive(thiserror::Error, Debug, Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("invalid payload length: {0}")]
 pub struct InvalidPayloadLengthError(usize);
 
+impl InvalidPayloadLengthError {
+    /// The payload length which does not fit into the length field of the packet.
+    #[inline]
+    pub const fn payload_len(&self) -> usize {
+        self.0
+    }
+}
+
 /// Errors during CCSDS packet creation.
-#[derive(thiserror::Error, Debug)]
+#[derive(thiserror::Error, Debug, Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CcsdsPacketCreationError {
@@ -228,6 +236,15 @@ pub const fn ccsds_packet_len_for_user_data_len(
         return None;
     }
     Some(len)
+}
+
+/// The CCSDS data length field for a packet of `packet_len` bytes.
+pub(crate) fn data_len_field(
+    packet_len: usize,
+    payload_len: usize,
+) -> Result<u16, InvalidPayloadLengthError> {
+    u16::try_from(packet_len - CCSDS_HEADER_LEN - 1)
+        .map_err(|_| InvalidPayloadLengthError(payload_len))
 }
 
 /// Calculate the full CCSDS packet length for a given user data length.
