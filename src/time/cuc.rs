@@ -68,16 +68,15 @@ impl TryFrom<u8> for FractionalResolution {
 pub fn convert_fractional_part_to_ns(fractional_part: FractionalPart) -> u64 {
     let div = fractional_res_to_div(fractional_part.resolution);
     assert!(fractional_part.counter <= div);
-    10_u64.pow(9) * fractional_part.counter as u64 / div as u64
+    // One unit is 2^-8, 2^-16 or 2^-24 seconds.
+    10_u64.pow(9) * fractional_part.counter as u64 / (div as u64 + 1)
 }
 
-/// Convert the fractional resolution to the divisor used to calculate the fractional part.
+/// The largest value of the fractional part for a resolution: 2^8 - 1, 2^16 - 1 or 2^24 - 1.
+///
+/// One unit of the fractional part is 2^-8, 2^-16 or 2^-24 seconds, so the divisor is one more.
 #[inline(always)]
 pub const fn fractional_res_to_div(res: FractionalResolution) -> u32 {
-    // We do not use the full possible range for a given resolution. This is because if we did
-    // that, the largest value would be equal to the counter being incremented by one. Thus, the
-    // smallest allowed fractions value is 0 while the largest allowed fractions value is the
-    // closest fractions value to the next counter increment.
     (1u32 << (8 * res as u32)) - 1
 }
 
@@ -855,7 +854,7 @@ fn get_time_values_after_duration_addition(
         let max_fractions = fractional_res_to_div(resolution);
         if new_fractions > max_fractions {
             increment_counter(1);
-            new_fractions -= max_fractions;
+            new_fractions -= max_fractions + 1;
         }
         fractional_part = FractionalPart {
             resolution,
@@ -1219,14 +1218,14 @@ mod tests {
             resolution: FractionalResolution::FourMs,
             counter: 2,
         });
-        // The formula for this is 2/255 * 10e9 = 7.843.137.
-        assert_eq!(ns, 7843137);
+        // The formula for this is 2/256 * 10e9 = 7.812.500.
+        assert_eq!(ns, 7812500);
         // This is the largest value we should be able to pass without this function panicking.
         let ns = convert_fractional_part_to_ns(FractionalPart {
             resolution: FractionalResolution::SixtyNs,
             counter: 2_u32.pow(24) - 2,
         });
-        assert_eq!(ns, 999999940);
+        assert_eq!(ns, 999999880);
     }
 
     #[test]
@@ -1540,5 +1539,39 @@ mod tests {
         assert_eq!((cuc + Duration::from_secs(1)).counter_width(), 2);
         let by_ref = &cuc;
         assert_eq!((by_ref + Duration::from_secs(1)).counter_width(), 2);
+    }
+
+    #[test]
+    fn test_fraction_with_all_bits_set() {
+        let time = UnixTime::new(1_700_000_000, 999_000_000);
+        let cuc =
+            CucTime::from_unix_time(&time, FractionalResolution::FourMs, LEAP_SECONDS).unwrap();
+        assert_eq!(cuc.fractions().counter(), 255);
+        let read = CucTime::from_bytes(&cuc.to_vec().unwrap()).unwrap();
+        let unix_time = read.to_leap_sec_helper(LEAP_SECONDS).unix_time();
+        assert_eq!(unix_time.subsec_millis(), 996);
+    }
+
+    #[test]
+    fn test_half_a_second_stays_half_a_second() {
+        for res in [
+            FractionalResolution::FourMs,
+            FractionalResolution::FifteenUs,
+            FractionalResolution::SixtyNs,
+        ] {
+            let time = UnixTime::new(1_700_000_000, 500_000_000);
+            let cuc = CucTime::from_unix_time(&time, res, LEAP_SECONDS).unwrap();
+            assert_eq!(
+                cuc.to_leap_sec_helper(LEAP_SECONDS).subsec_nanos(),
+                500_000_000
+            );
+        }
+    }
+
+    #[test]
+    fn test_add_duration_carries_whole_fractions() {
+        let half = CucTime::new_with_coarse_fractions(7, 128);
+        let sum = half + Duration::from_millis(500);
+        assert_eq!((sum.counter(), sum.fractions().counter()), (8, 0));
     }
 }
