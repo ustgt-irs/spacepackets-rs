@@ -42,9 +42,10 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # The prebuilt cargo-fuzz is a musl binary and would build for musl by default.
       - name: Fuzz
         run: >
-          cargo fuzz run --sanitizer none ${{ matrix.target }} --
+          cargo fuzz run --sanitizer none --target x86_64-unknown-linux-gnu ${{ matrix.target }} --
           -max_total_time=${{ inputs.seconds || '600' }}
       - uses: actions/cache/save@v4
         if: always()
