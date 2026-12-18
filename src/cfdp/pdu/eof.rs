@@ -26,8 +26,54 @@ pub struct EofPdu {
 }
 
 impl EofPdu {
-    /// Constructor.
+    /// Constructor. The file size fits into the file size field for both file flags.
     pub fn new(
+        pdu_header: PduHeader,
+        condition_code: ConditionCode,
+        file_checksum: u32,
+        file_size: u32,
+        fault_location: Option<EntityIdTlv>,
+    ) -> Self {
+        Self::new_generic(
+            pdu_header,
+            condition_code,
+            file_checksum,
+            file_size.into(),
+            fault_location,
+        )
+    }
+
+    /// Constructor for a file size larger than 4 bytes. It sets the large file flag of the PDU
+    /// header.
+    pub fn new_large_file_size(
+        mut pdu_header: PduHeader,
+        condition_code: ConditionCode,
+        file_checksum: u32,
+        file_size: u64,
+        fault_location: Option<EntityIdTlv>,
+    ) -> Self {
+        pdu_header.pdu_conf.file_flag = LargeFileFlag::Large;
+        Self::new_generic(
+            pdu_header,
+            condition_code,
+            file_checksum,
+            file_size,
+            fault_location,
+        )
+    }
+
+    /// Constructor for no error EOF PDUs.
+    pub fn new_no_error(pdu_header: PduHeader, file_checksum: u32, file_size: u32) -> Self {
+        Self::new(
+            pdu_header,
+            ConditionCode::NoError,
+            file_checksum,
+            file_size,
+            None,
+        )
+    }
+
+    fn new_generic(
         mut pdu_header: PduHeader,
         condition_code: ConditionCode,
         file_checksum: u32,
@@ -45,17 +91,6 @@ impl EofPdu {
         };
         eof_pdu.pdu_header.pdu_datafield_len = eof_pdu.calc_pdu_datafield_len() as u16;
         eof_pdu
-    }
-
-    /// Constructor for no error EOF PDUs.
-    pub fn new_no_error(pdu_header: PduHeader, file_checksum: u32, file_size: u64) -> Self {
-        Self::new(
-            pdu_header,
-            ConditionCode::NoError,
-            file_checksum,
-            file_size,
-            None,
-        )
     }
 
     /// PDU header.
@@ -462,5 +497,32 @@ mod tests {
         let buf = [0x20, 0, 12, 0, 1, 0, 2, 4, 0, 1, 2, 3, 4, 0, 0, 0, 9, 0, 0];
         let eof = EofPdu::from_bytes(&buf).unwrap();
         assert_eq!(EofPdu::from_bytes(&eof.to_vec().unwrap()), Ok(eof));
+    }
+
+    #[test]
+    fn test_large_file_size() {
+        let normal = PduHeader::new_for_file_directive(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Normal),
+            0,
+        );
+        let file_size = u64::from(u32::MAX) + 1;
+        let eof_pdu =
+            EofPdu::new_large_file_size(normal, ConditionCode::NoError, 0, file_size, None);
+        assert_eq!(eof_pdu.file_flag(), LargeFileFlag::Large);
+        let read_back = EofPdu::from_bytes(&eof_pdu.to_vec().unwrap()).unwrap();
+        assert_eq!(read_back.file_size(), file_size);
+        assert_eq!(read_back, eof_pdu);
+    }
+
+    #[test]
+    fn test_normal_file_size_keeps_large_file_flag() {
+        let large = PduHeader::new_for_file_directive(
+            common_pdu_conf(CrcFlag::NoCrc, LargeFileFlag::Large),
+            0,
+        );
+        let eof_pdu = EofPdu::new_no_error(large, 0, u32::MAX);
+        assert_eq!(eof_pdu.file_flag(), LargeFileFlag::Large);
+        let read_back = EofPdu::from_bytes(&eof_pdu.to_vec().unwrap()).unwrap();
+        assert_eq!(read_back, eof_pdu);
     }
 }

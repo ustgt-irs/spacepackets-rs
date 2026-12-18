@@ -257,12 +257,12 @@ pub fn creators(data: &[u8]) {
                 .bool()
                 .then(|| EntityIdTlv::new(UnsignedByteField::new(2, 9)));
             let code = ConditionCode::FileSizeError;
-            let pdu = EofPdu::new(pdu_header(&mut data), code, 7, size, fault);
-            // The file size is only checked against the file flag when writing.
-            let Ok(written) = pdu.to_vec() else {
-                assert!(pdu.file_flag() == LargeFileFlag::Normal && size > u64::from(u32::MAX));
-                return;
+            let header = pdu_header(&mut data);
+            let pdu = match u32::try_from(size) {
+                Ok(size) => EofPdu::new(header, code, 7, size, fault),
+                Err(_) => EofPdu::new_large_file_size(header, code, 7, size, fault),
             };
+            let written = pdu.to_vec().unwrap();
             assert_eq!(EofPdu::from_bytes(&written).unwrap(), pdu);
         }
         _ => {
