@@ -56,10 +56,13 @@ fn statable<E>(written: Result<Vec<u8>, E>) -> Option<Vec<u8>> {
     written.ok().filter(|w| w.len() <= usize::from(u16::MAX))
 }
 
-pub fn create(data: &[u8]) {
+/// Fuzz target for the creators. Builds a packet from parameters taken from the input, then
+/// reads it back.
+pub fn creators(data: &[u8]) {
     let mut data = Take(data);
     let kind = data.byte() % 9;
     let checksum = data.bool();
+    // Only the length of the payload comes from the input, see `Take::len`.
     let payload = vec![0x5a; data.len()];
     let timestamp = vec![7; usize::from(data.byte() % 16)];
     let header = SpHeader::new_from_apid(u11::new(u16::from(data.byte())));
@@ -67,8 +70,11 @@ pub fn create(data: &[u8]) {
         set_ccsds_len: true,
         has_checksum: checksum,
     };
+    // Each arm builds one kind of packet, writes it and reads it back.
     match kind {
         0 => {
+            // Space packet. The creator may refuse it only if it is too long, or empty without a
+            // checksum.
             let kind = checksum.then_some(spacepackets::ChecksumType::WithCrc16);
             let fits = payload.len() + 2 * usize::from(checksum) <= 65_536;
             let Ok(packet) = CcsdsPacketCreator::new(header, PacketType::Tm, &payload, kind) else {
@@ -83,6 +89,7 @@ pub fn create(data: &[u8]) {
             }
         }
         1 => {
+            // PUS C telecommand.
             let id = MessageTypeId::new(data.byte(), data.byte());
             let packet = tc::PusTcCreator::new_simple(header, id, &payload, config);
             let Some(written) = statable(packet.to_vec()) else {
@@ -92,6 +99,7 @@ pub fn create(data: &[u8]) {
             assert_eq!(read, packet);
         }
         2 => {
+            // PUS C telemetry with a timestamp of 0 to 15 bytes.
             let id = MessageTypeId::new(data.byte(), data.byte());
             let sec = tm::PusTmSecondaryHeader::new(id, 1, 2, &timestamp);
             let packet = tm::PusTmCreator::new(header, sec, &payload, config);
@@ -106,6 +114,7 @@ pub fn create(data: &[u8]) {
             assert_eq!(read, packet);
         }
         3 => {
+            // CFDP file data PDU, with or without segment metadata of 0 to 69 bytes.
             let header = pdu_header(&mut data);
             let metadata = vec![3; usize::from(data.byte() % 70)];
             let metadata = data.bool().then(|| {
@@ -121,6 +130,8 @@ pub fn create(data: &[u8]) {
             assert_eq!(FileDataPdu::from_bytes(&written).unwrap(), pdu);
         }
         4 => {
+            // CFDP metadata PDU. The payload becomes the options. The destination name reuses the
+            // timestamp bytes.
             let names = vec![b'n'; usize::from(data.byte())];
             let (source, dest) = (Lv::new(&names).unwrap(), Lv::new(&timestamp).unwrap());
             let params = MetadataGenericParams::new(
@@ -140,6 +151,8 @@ pub fn create(data: &[u8]) {
             assert_eq!(*read.metadata_params(), params);
         }
         5 => {
+            // CFDP finished PDU with one filestore response per payload byte, with or without a
+            // fault location.
             let name = vec![b'n'; usize::from(data.byte())];
             let response = FilestoreResponseTlv::new_no_filestore_message(
                 FilestoreActionCode::CreateFile,
@@ -170,6 +183,8 @@ pub fn create(data: &[u8]) {
             assert_eq!(read.fault_location(), fault);
         }
         6 => {
+            // CFDP NAK PDU with one segment request per payload byte, as 32 or 64 bit pairs, or
+            // with none.
             let small = vec![(1, 2); payload.len()];
             let large = vec![(1, 2); payload.len()];
             let requests = match data.byte() % 3 {
@@ -189,6 +204,7 @@ pub fn create(data: &[u8]) {
             assert_eq!(read.num_segment_reqs(), pdu.num_segment_reqs());
         }
         7 => {
+            // CFDP EOF PDU, with or without a fault location.
             let size = u64::from(data.byte()) << (data.byte() % 40);
             let fault = data
                 .bool()
@@ -201,6 +217,7 @@ pub fn create(data: &[u8]) {
             assert_eq!(EofPdu::from_bytes(&written).unwrap(), pdu);
         }
         _ => {
+            // USLP transfer frame, with or without an operational control field.
             let mut header = PrimaryHeader::new(
                 u16::from_be_bytes(data.bytes()),
                 SourceOrDestField::Dest,
