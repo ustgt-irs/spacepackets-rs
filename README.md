@@ -25,6 +25,17 @@ Currently, this includes the following components:
 - Some helper types to support ASCII timecodes as specified in
   [CCSDS 301.0-B-4 3.5](https://ccsds.org/publications/bluebooks/entry/3147/)
 
+# Robustness
+
+This library parses standardized data structures from arbitrary byte streams. The parsers return
+an error for invalid data and should never panic. This is tested with unit tests and an extensive
+fuzzing test suite, which also runs regularly in CI. The fuzz targets are inside the
+[`fuzz`](fuzz) folder.
+
+A few APIs panic for invalid arguments, for example some time constructors and the arithmetic
+operators of the time types. Their documentation states this, and most of them have a checked
+variant.
+
 # Features
 
 `spacepackets` supports various runtime environments and is also suitable for `no_std` environments.
