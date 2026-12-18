@@ -59,6 +59,9 @@ The library does not use unsafe code. `#![forbid(unsafe_code)]` enforces this.
  - [`portable-atomic`](https://github.com/taiki-e/portable-atomic): Basic support for `portable-atomic`
    crate in addition to the support for core atomic types. This support requires atomic CAS support
    enabled in the portable atomic crate.
+ - `crc-slicing`: Computes the CRC-16 of all packets, PDUs and frames with 16 tables (8 KiB) on
+   64-bit targets and 4 tables (2 KiB) on others, instead of one table (512 bytes). This is about
+   3 to 7 times as fast and gives the same checksums.
 
 # Examples
 
@@ -75,6 +78,25 @@ cargo +stable install cargo-llvm-cov --locked
 ```
 
 After this, you can run `cargo llvm-cov nextest` to run all the tests and display coverage.
+
+# Benchmarks
+
+`bench/` measures, with [`criterion`](https://github.com/bheisler/criterion.rs), how many bytes or
+packets per second the packet paths take: CRC-16, space packets, PUS TM and TC, CFDP file data and
+directive PDUs, writing and reading each. It is a crate of its own, so that `criterion` is no
+dependency of this one.
+
+```sh
+cd bench
+cargo bench                                                  # all of them
+cargo bench -- cfdp/file_data                                # those whose names contain this
+cargo bench -- --save-baseline main                          # keep a run as baseline `main`
+cargo bench -- --baseline main                               # compare with it
+cargo bench --features crc-slicing -- --baseline main        # what the feature changes
+```
+
+The report is in `bench/target/criterion/report/index.html`. `just bench-profile <filter>` records
+the benchmarks of the filter with `perf`.
 
 # Miri
 

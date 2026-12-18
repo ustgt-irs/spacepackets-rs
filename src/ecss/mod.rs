@@ -5,7 +5,7 @@
 //! types inside the [tm] module.
 use crate::{
     ByteConversionError, CcsdsPacket,
-    crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE},
+    crc::{CRC_CCITT_FALSE_NO_TABLE, PACKET_CRC},
 };
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -299,7 +299,7 @@ pub(crate) fn crc_from_raw_data(raw_data: &[u8]) -> Result<u16, ByteConversionEr
 }
 
 pub(crate) fn calc_pus_crc16(bytes: &[u8]) -> u16 {
-    let mut digest = CRC_CCITT_FALSE.digest();
+    let mut digest = PACKET_CRC.digest();
     digest.update(bytes);
     digest.finalize()
 }
@@ -346,7 +346,7 @@ pub fn verify_crc16_ccitt_false_from_raw_to_pus_error_no_table(
 
 /// Verify the CRC16 of a raw packet.
 pub fn verify_crc16_ccitt_false_from_raw(raw_data: &[u8]) -> bool {
-    let mut digest = CRC_CCITT_FALSE.digest();
+    let mut digest = PACKET_CRC.digest();
     digest.update(raw_data);
     digest.finalize() == 0
 }
@@ -512,12 +512,12 @@ pub trait WritablePusPacket {
     fn write_to_slice_no_checksum(&self, slice: &mut [u8]) -> Result<usize, PusError>;
 
     /// First uses [Self::write_to_slice_no_checksum] to write the packet to the given slice and
-    /// then uses the [CRC_CCITT_FALSE] to calculate the CRC and write it to the slice if the
+    /// then uses the [PACKET_CRC] to calculate the CRC and write it to the slice if the
     /// packet is configured to include a checksum.
     fn write_to_slice(&self, slice: &mut [u8]) -> Result<usize, PusError> {
         let mut curr_idx = self.write_to_slice_no_checksum(slice)?;
         if self.has_checksum() {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&slice[0..curr_idx]);
             slice[curr_idx..curr_idx + 2].copy_from_slice(&digest.finalize().to_be_bytes());
             curr_idx += 2;

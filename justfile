@@ -48,3 +48,22 @@ fuzz-all seconds="60":
   for target in fuzz/fuzz_targets/*.rs; do \
     cargo fuzz run --sanitizer none "$(basename "$target" .rs)" -- -max_total_time={{seconds}} || exit 1; \
   done
+
+# Throughput benchmarks (`bench/`); `just bench cfdp` runs those whose names contain `cfdp`.
+bench filter="" features="":
+  cargo bench --manifest-path bench/Cargo.toml --features "{{features}}" -- {{filter}}
+
+# Keep this run as baseline `name`, for `bench-compare`.
+bench-save name="main" filter="" features="":
+  cargo bench --manifest-path bench/Cargo.toml --features "{{features}}" -- --save-baseline {{name}} {{filter}}
+
+# Compare with baseline `name`: criterion marks each change beyond the noise.
+# `just bench-save table1 && just bench-compare table1 "" crc-slicing` shows what the feature does.
+bench-compare name="main" filter="" features="":
+  cargo bench --manifest-path bench/Cargo.toml --features "{{features}}" -- --baseline {{name}} {{filter}}
+
+# Where the time goes: `perf` over the benchmarks of `filter`, without criterion's analysis.
+bench-profile filter features="":
+  cargo bench --manifest-path bench/Cargo.toml --features "{{features}}" --no-run
+  perf record --call-graph dwarf -o bench/target/perf.data -- cargo bench --manifest-path bench/Cargo.toml --features "{{features}}" -- --profile-time 5 {{filter}}
+  perf report -i bench/target/perf.data

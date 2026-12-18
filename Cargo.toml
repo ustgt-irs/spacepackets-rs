@@ -35,6 +35,9 @@ defmt = ["dep:defmt", "arbitrary-int/defmt"]
 serde = ["dep:serde", "chrono?/serde", "arbitrary-int/serde"]
 alloc = ["chrono?/alloc", "defmt?/alloc", "serde?/alloc"]
 timelib = ["dep:time"]
+# CRC-16 of packets, PDUs and frames by 16 tables (8 KiB) on 64-bit targets and 4 (2 KiB) on
+# others, instead of one (512 bytes): 3 to 7 times as fast.
+crc-slicing = []
 
 [dev-dependencies]
 postcard = { version = "1", features = ["alloc"] }

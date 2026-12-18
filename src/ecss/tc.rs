@@ -43,7 +43,7 @@
 //! assert_eq!(pus_tc_by_builder, pus_tc);
 //! ```
 use crate::InvalidPayloadLengthError;
-use crate::crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE};
+use crate::crc::{CRC_CCITT_FALSE_NO_TABLE, PACKET_CRC};
 pub use crate::ecss::{CreatorConfig, MessageTypeId};
 use crate::ecss::{
     PusError, PusPacket, PusVersion, WritablePusPacket, crc_from_raw_data, sp_header_impls,
@@ -419,7 +419,7 @@ impl<'app_data> PusTcCreator<'app_data> {
 
     /// This function calculates and returns the CRC16 for the current packet.
     pub fn calc_own_crc16(&self) -> u16 {
-        let mut digest = CRC_CCITT_FALSE.digest();
+        let mut digest = PACKET_CRC.digest();
         let sph_zc = crate::zc::SpHeader::from(self.sp_header);
         digest.update(sph_zc.as_bytes());
         let pus_tc_header = zc::PusTcSecondaryHeader::try_from(self.sec_header)
@@ -461,7 +461,7 @@ impl<'app_data> PusTcCreator<'app_data> {
         vec.extend_from_slice(pus_tc_header.as_bytes());
         vec.extend_from_slice(self.app_data);
         if self.has_checksum() {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&vec[start_idx..start_idx + appended_len]);
             vec.extend_from_slice(&digest.finalize().to_be_bytes());
             appended_len += 2;
@@ -775,7 +775,7 @@ impl<'buf> PusTcCreatorWithReservedAppData<'buf> {
     pub fn finalize(self) -> usize {
         let written_len = self.len_written();
         if self.has_checksum {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&self.buf[0..written_len - 2]);
             self.buf[self.full_len - 2..written_len]
                 .copy_from_slice(&digest.finalize().to_be_bytes());

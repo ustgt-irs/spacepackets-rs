@@ -53,7 +53,7 @@
 //! ```
 use crate::CcsdsPacketCreationError;
 use crate::InvalidPayloadLengthError;
-use crate::crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE};
+use crate::crc::{CRC_CCITT_FALSE_NO_TABLE, PACKET_CRC};
 use crate::ecss::PusTmCreationError;
 pub use crate::ecss::{CreatorConfig, MessageTypeId};
 use crate::ecss::{
@@ -474,7 +474,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     /// This function should be called before the TM packet is serialized if
     /// [Self::calc_crc_on_serialization] is set to False. It will calculate and cache the CRC16.
     pub fn calc_own_crc16(&self) -> u16 {
-        let mut digest = CRC_CCITT_FALSE.digest();
+        let mut digest = PACKET_CRC.digest();
         let sph_zc = crate::zc::SpHeader::from(self.sp_header);
         digest.update(sph_zc.as_bytes());
         let pus_tc_header = zc::PusTmSecHeaderWithoutTimestamp::try_from(self.sec_header).unwrap();
@@ -572,7 +572,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
         vec.extend_from_slice(self.sec_header.timestamp);
         vec.extend_from_slice(self.source_data);
         if self.has_checksum {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&vec[start_idx..start_idx + appended_len - 2]);
             vec.extend_from_slice(&digest.finalize().to_be_bytes());
         }
@@ -986,7 +986,7 @@ impl<'buf> PusTmCreatorWithReservedSourceData<'buf> {
     /// Returns the full packet length.
     pub fn finalize(self) -> usize {
         if self.has_checksum {
-            let mut digest = CRC_CCITT_FALSE.digest();
+            let mut digest = PACKET_CRC.digest();
             digest.update(&self.buf[0..self.full_len - 2]);
             self.buf[self.full_len - 2..self.full_len]
                 .copy_from_slice(&digest.finalize().to_be_bytes());
@@ -1546,6 +1546,7 @@ impl GenericPusTmSecondaryHeader for PusTmZeroCopyWriter<'_> {
 mod tests {
     use super::*;
     use crate::SpHeader;
+    use crate::crc::CRC_CCITT_FALSE;
     #[cfg(feature = "serde")]
     use crate::time::CcsdsTimeProvider;
     use crate::time::cds::CdsTime;

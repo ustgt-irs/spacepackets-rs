@@ -53,6 +53,10 @@
 //!  - [`portable-atomic`](https://github.com/taiki-e/portable-atomic): Basic support for
 //!    `portable-atomic` crate in addition to the support for core atomic types. This support
 //!    requires atomic CAS support enabled in the portable atomic crate.
+//!  - `crc-slicing`: Computes the CRC-16 of all packets, PDUs and frames with
+//!    [crc::PACKET_CRC] by 16 tables (8 KiB) on 64-bit targets and 4 tables (2 KiB) on others,
+//!    instead of one table (512 bytes). This is about 3 to 7 times as fast and gives the same
+//!    checksums.
 //!
 //! ## Module
 //!
@@ -89,7 +93,7 @@ use zerocopy::{FromBytes, IntoBytes};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::crc::CRC_CCITT_FALSE;
+use crate::crc::PACKET_CRC;
 
 pub mod cfdp;
 pub mod crc;
@@ -1096,7 +1100,7 @@ impl CcsdsPacketCreatorWithReservedData<'_> {
         let len = self.packet_len();
         match self.checksum {
             Some(ChecksumType::WithCrc16) => {
-                let crc16 = CRC_CCITT_FALSE.checksum(&self.buf[0..len - 2]);
+                let crc16 = PACKET_CRC.checksum(&self.buf[0..len - 2]);
                 self.buf[len - 2..len].copy_from_slice(&crc16.to_be_bytes());
             }
             None | Some(ChecksumType::WithCrc16ButIgnored) => (),
@@ -1279,7 +1283,7 @@ impl CcsdsPacketCreatorCommon {
         buf[CCSDS_HEADER_LEN..CCSDS_HEADER_LEN + packet_data.len()].copy_from_slice(packet_data);
         match self.checksum {
             Some(ChecksumType::WithCrc16) => {
-                let crc16 = CRC_CCITT_FALSE.checksum(&buf[0..len_written - 2]);
+                let crc16 = PACKET_CRC.checksum(&buf[0..len_written - 2]);
                 buf[len_written - 2..len_written].copy_from_slice(&crc16.to_be_bytes());
             }
             None | Some(ChecksumType::WithCrc16ButIgnored) => (),
@@ -1657,7 +1661,7 @@ impl<'buf> CcsdsPacketReader<'buf> {
         check_room_for_checksum(sp_header.packet_len(), checksum_type)?;
         let checksum = match checksum_type {
             Some(ChecksumType::WithCrc16) => {
-                if CRC_CCITT_FALSE.checksum(&buf[0..sp_header.packet_len()]) != 0 {
+                if PACKET_CRC.checksum(&buf[0..sp_header.packet_len()]) != 0 {
                     return Err(CcsdsPacketReadError::CrcError);
                 }
                 Some(u16::from_be_bytes([
@@ -1909,7 +1913,7 @@ impl CcsdsZeroCopyWriter<'_> {
     pub fn finish(&mut self) {
         match self.checksum {
             Some(ChecksumType::WithCrc16) => {
-                let crc16 = CRC_CCITT_FALSE.checksum(&self.buf[0..self.packet_len - 2]);
+                let crc16 = PACKET_CRC.checksum(&self.buf[0..self.packet_len - 2]);
                 self.buf[self.packet_len - 2..self.packet_len]
                     .copy_from_slice(&crc16.to_be_bytes());
             }

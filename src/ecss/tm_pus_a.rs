@@ -46,7 +46,7 @@
 //! assert_eq!(ping_tm_reader.apid().value(), 0x02);
 //! assert_eq!(ping_tm_reader.timestamp(), &time_buf);
 //! ```
-use crate::crc::{CRC_CCITT_FALSE, CRC_CCITT_FALSE_NO_TABLE};
+use crate::crc::{CRC_CCITT_FALSE_NO_TABLE, PACKET_CRC};
 use crate::ecss::PusTmCreationError;
 use crate::ecss::tm::IsPusTelemetry;
 use crate::ecss::{
@@ -484,7 +484,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
     /// This function should be called before the TM packet is serialized if
     /// [Self::calc_crc_on_serialization] is set to False. It will calculate and cache the CRC16.
     pub fn calc_own_crc16(&self) -> u16 {
-        let mut digest = CRC_CCITT_FALSE.digest();
+        let mut digest = PACKET_CRC.digest();
         let sph_zc = crate::zc::SpHeader::from(self.sp_header);
         digest.update(sph_zc.as_bytes());
         let mut fixed_header_part: [u8; PUS_TM_MIN_SEC_HEADER_LEN] = [0; PUS_TM_MIN_SEC_HEADER_LEN];
@@ -591,7 +591,7 @@ impl<'time, 'src_data> PusTmCreator<'time, 'src_data> {
         vec.extend_from_slice(sph_zc.as_bytes());
         vec.extend_from_slice(&self.sec_header.to_vec());
         vec.extend_from_slice(self.source_data);
-        let mut digest = CRC_CCITT_FALSE.digest();
+        let mut digest = PACKET_CRC.digest();
         digest.update(&vec[start_idx..start_idx + appended_len - 2]);
         vec.extend_from_slice(&digest.finalize().to_be_bytes());
         Ok(appended_len)
@@ -812,7 +812,7 @@ impl<'buf> PusTmCreatorWithReservedSourceData<'buf> {
     ///
     /// Returns the full packet length.
     pub fn finalize(self) -> usize {
-        let mut digest = CRC_CCITT_FALSE.digest();
+        let mut digest = PACKET_CRC.digest();
         digest.update(&self.buf[0..self.full_len - 2]);
         self.buf[self.full_len - 2..self.full_len]
             .copy_from_slice(&digest.finalize().to_be_bytes());
@@ -1305,6 +1305,7 @@ mod tests {
     use alloc::string::ToString;
 
     use super::*;
+    use crate::crc::CRC_CCITT_FALSE;
     use crate::time::cds::CdsTime;
     use crate::{MAX_SEQ_COUNT, SpHeader};
     use crate::{ecss::PusVersion::PusA, util::UnsignedByteFieldU16};
