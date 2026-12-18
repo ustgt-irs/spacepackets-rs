@@ -18,7 +18,7 @@ fn main() {
         Some("uslp") => spacepackets_fuzz::uslp,
         Some("time") => spacepackets_fuzz::time,
         Some("time_math") => spacepackets_fuzz::time_math,
-        Some("create") => spacepackets_fuzz::create,
+        Some("creators") => spacepackets_fuzz::creators,
         _ => panic!("replay TARGET PATH..."),
     };
     let mut paths: Vec<PathBuf> = args.map(PathBuf::from).collect();

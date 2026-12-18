@@ -34,3 +34,14 @@ coverage:
 
 coverage-html:
   cargo llvm-cov nextest --html --open
+
+# The crate forbids unsafe code, so the fuzzers run without a sanitizer. That works on stable.
+# Runs one fuzz target until the first failure. Extra arguments go to cargo fuzz.
+fuzz target *args:
+  cargo fuzz run --sanitizer none {{target}} {{args}}
+
+# Runs every fuzz target for the given number of seconds.
+fuzz-all seconds="60":
+  for target in fuzz/fuzz_targets/*.rs; do \
+    cargo fuzz run --sanitizer none "$(basename "$target" .rs)" -- -max_total_time={{seconds}} || exit 1; \
+  done

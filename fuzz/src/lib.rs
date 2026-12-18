@@ -1,15 +1,18 @@
-//! What every reader of `spacepackets` must hold for any input, one function per fuzz target:
+//! The checks behind the fuzz targets, one function per target. The readers must hold for any
+//! input:
 //!
 //! - It returns, with a value or with an error. It never panics.
 //! - A packet that states its own length is read from these bytes alone: bytes behind it in the
 //!   buffer change nothing.
 //! - What was read and is written again reads the same.
-mod create;
+//!
+//! `creators` and `time_math` state their own rules.
+mod creators;
 mod time_math;
 
 use std::fmt::Debug;
 
-pub use create::create;
+pub use creators::creators;
 pub use time_math::time_math;
 
 use spacepackets::cfdp::lv::Lv;
@@ -68,6 +71,7 @@ fn written_reads_the_same<'a, T: Debug, E: Debug>(
     }
 }
 
+/// Fuzz target for space packets, with and without a CRC.
 pub fn space_packet(data: &[u8]) {
     let Ok((header, _)) = SpHeader::from_be_bytes(data) else {
         return;
@@ -119,6 +123,8 @@ fn space_packet_len(data: &[u8]) -> Option<usize> {
         .map(|(h, _)| h.packet_len())
 }
 
+/// Fuzz target for PUS C telecommands and telemetry. The first input byte chooses the timestamp
+/// length.
 pub fn pus_c(data: &[u8]) {
     let [timestamp_len, data @ ..] = data else {
         return;
@@ -195,6 +201,8 @@ pub fn pus_c(data: &[u8]) {
     }
 }
 
+/// Fuzz target for PUS A telecommands and telemetry. The first two input bytes choose the
+/// secondary header layout.
 pub fn pus_a(data: &[u8]) {
     let [a, b, data @ ..] = data else {
         return;
@@ -311,6 +319,7 @@ fn cfdp_pdu_once(data: &[u8], len: usize) {
     }
 }
 
+/// Fuzz target for CFDP PDUs, each once as given and once with a right CRC.
 pub fn cfdp_pdu(data: &[u8]) {
     let Ok((header, header_len)) = PduHeader::from_bytes(data) else {
         return;
@@ -331,6 +340,9 @@ pub fn cfdp_pdu(data: &[u8]) {
 }
 
 /// Checks a TLV or message that takes `len` bytes and can write itself.
+///
+/// Written as a macro because the `from_bytes` method is as associated constructor for each
+/// individual type.
 macro_rules! tlv {
     ($data:expr, $len:expr, $($kind:ty)*) => {$({
         read_both($data, $len, |b| <$kind>::from_bytes(b).ok().map(|t| format!("{t:?}")));
@@ -343,6 +355,7 @@ macro_rules! tlv {
     })*};
 }
 
+/// Fuzz target for CFDP LVs, TLVs and messages to user.
 pub fn cfdp_tlv(data: &[u8]) {
     if let Ok(lv) = Lv::from_bytes(data) {
         let _ = lv.value_as_str();
@@ -379,6 +392,7 @@ pub fn cfdp_tlv(data: &[u8]) {
     }
 }
 
+/// Fuzz target for USLP transfer frames, with and without a frame error control field.
 pub fn uslp(data: &[u8]) {
     if let Ok(field) = TransferFrameDataFieldHeader::from_bytes(data) {
         let mut written = [0; 8];
@@ -426,6 +440,7 @@ fn use_time(time: &(impl CcsdsTimeProvider + Debug)) {
     );
 }
 
+/// Fuzz target for CDS and CUC timestamps.
 pub fn time(data: &[u8]) {
     if let Ok(time) = cds::CdsTime::from_bytes_with_u16_days(data) {
         written_reads_the_same(

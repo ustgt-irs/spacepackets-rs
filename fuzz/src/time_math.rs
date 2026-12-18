@@ -45,6 +45,8 @@ fn cds_sum(before: &impl CdsBase, after: &impl CdsBase, days: u128, duration: Du
     );
 }
 
+/// Fuzz target for the comparison, difference and sum of Unix times, and the sum of CDS and CUC
+/// times with a duration.
 pub fn time_math(data: &[u8]) {
     let mut data = Take(data);
     let kind = data.byte() % 4;

@@ -99,8 +99,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "create"
-path = "fuzz_targets/create.rs"
+name = "creators"
+path = "fuzz_targets/creators.rs"
 required-features = ["fuzzer"]
 test = false
 doc = false
