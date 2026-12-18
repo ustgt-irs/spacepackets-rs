@@ -174,7 +174,7 @@ pub fn ms_of_day_using_sysclock() -> u32 {
 pub fn ms_of_day(seconds_since_epoch: f64) -> u32 {
     let fraction_ms = seconds_since_epoch - seconds_since_epoch.floor();
     let ms_of_day: u32 = (((seconds_since_epoch.floor() as u32 % SECONDS_PER_DAY) * 1000) as f64
-        + fraction_ms)
+        + fraction_ms * 1000.0)
         .floor() as u32;
     ms_of_day
 }
@@ -485,15 +485,9 @@ fn get_new_stamp_after_addition(current_stamp: &UnixTime, duration: Duration) ->
     let mut new_subsec_nanos = current_stamp.subsec_nanos() + duration.subsec_nanos();
     let mut new_unix_seconds = current_stamp.secs;
     let mut increment_seconds = |value: u32| {
-        if new_unix_seconds < 0 {
-            new_unix_seconds = new_unix_seconds
-                .checked_sub(value.into())
-                .expect("new unix seconds would exceed i64::MIN");
-        } else {
-            new_unix_seconds = new_unix_seconds
-                .checked_add(value.into())
-                .expect("new unix seconds would exceed i64::MAX");
-        }
+        new_unix_seconds = new_unix_seconds
+            .checked_add(value.into())
+            .expect("new unix seconds would exceed i64::MAX");
     };
     if new_subsec_nanos >= 1_000_000_000 {
         new_subsec_nanos -= 1_000_000_000;
@@ -776,5 +770,22 @@ mod tests {
         let unix_time = UnixTime::from(timelib_dt);
         let timelib_converted_back = unix_time.timelib_date_time().unwrap();
         assert_eq!(timelib_dt, timelib_converted_back);
+    }
+
+    #[test]
+    fn test_add_duration_before_1970() {
+        assert_eq!(
+            UnixTime::new(-10, 0) + Duration::from_secs(1),
+            UnixTime::new(-9, 0)
+        );
+        assert_eq!(
+            UnixTime::new(-1, 600_000_000) + Duration::from_millis(500),
+            UnixTime::new(0, 100_000_000)
+        );
+    }
+
+    #[test]
+    fn test_ms_of_day_with_fraction() {
+        assert_eq!(ms_of_day(1.5), 1500);
     }
 }

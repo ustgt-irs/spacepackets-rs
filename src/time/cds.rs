@@ -30,8 +30,9 @@ use core::any::Any;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CcsdsTimeCode, CcsdsTimeProvider, DateBeforeCcsdsEpochError, MS_PER_DAY, SECONDS_PER_DAY,
-    TimeReader, TimeWriter, TimestampError, UnixTime, ccsds_to_unix_days, unix_to_ccsds_days,
+    CcsdsTimeCode, CcsdsTimeProvider, DateBeforeCcsdsEpochError, MS_PER_DAY, NANOS_PER_SECOND,
+    SECONDS_PER_DAY, TimeReader, TimeWriter, TimestampError, UnixTime, ccsds_to_unix_days,
+    unix_to_ccsds_days,
 };
 
 /// Base value for the preamble field for a time field parser to determine the time field type.
@@ -294,13 +295,13 @@ impl<ProvidesDaysLen: ProvidesDaysLength> CdsBase for CdsTime<ProvidesDaysLen> {
 impl<ProvidesDaysLen: ProvidesDaysLength> CdsTime<ProvidesDaysLen> {
     /// Please note that a precision value of 0 will be converted to [None] (no precision).
     pub const fn set_submillis(&mut self, prec: SubmillisPrecision, value: u32) -> bool {
+        if matches!(prec, SubmillisPrecision::Microseconds) && value > u16::MAX as u32 {
+            return false;
+        }
         self.pfield &= !(0b11);
         // self.submillis_precision = prec;
         match prec {
             SubmillisPrecision::Microseconds => {
-                if value > u16::MAX as u32 {
-                    return false;
-                }
                 self.pfield |= SubmillisPrecision::Microseconds as u8;
                 self.submillis = value;
             }
@@ -403,16 +404,14 @@ impl<ProvidesDaysLen: ProvidesDaysLength> CdsTime<ProvidesDaysLen> {
     #[inline]
     fn calc_unix_seconds_internal(&self, mut unix_days_seconds: i64, ms_of_day: u32) -> UnixTime {
         let seconds_of_day = (ms_of_day / 1000) as i64;
-        if unix_days_seconds < 0 {
-            unix_days_seconds -= seconds_of_day;
-        } else {
-            unix_days_seconds += seconds_of_day;
-        }
+        unix_days_seconds += seconds_of_day;
         let mut subsec_nanos = (ms_of_day % 1000) * 10_u32.pow(6);
         if let Some(precision) = self.precision_as_ns() {
             subsec_nanos += precision;
         }
-        UnixTime::new(unix_days_seconds, subsec_nanos)
+        // A stamp that was read can have a submillisecond field of a millisecond and more.
+        unix_days_seconds += (subsec_nanos / NANOS_PER_SECOND) as i64;
+        UnixTime::new(unix_days_seconds, subsec_nanos % NANOS_PER_SECOND)
     }
 
     fn length_check(&self, buf: &[u8], len_as_bytes: usize) -> Result<(), ByteConversionError> {
@@ -556,6 +555,7 @@ impl<ProvidesDaysLen: ProvidesDaysLength> CdsTime<ProvidesDaysLen> {
             })?;
         self.ccsds_days = ccsds_days;
         self.ms_of_day = conversion_from_now.unix_conversion.ms_of_day;
+        self.submillis = conversion_from_now.submillis;
         Ok(())
     }
 
@@ -1017,7 +1017,10 @@ impl From<CdsTime<DaysLen16Bits>> for CdsTime<DaysLen24Bits> {
     fn from(value: CdsTime<DaysLen16Bits>) -> Self {
         // This function only fails if the days value exceeds 24 bits, which is not possible here,
         // so it is okay to unwrap.
-        Self::new_with_u24_days(value.ccsds_days_as_u32(), value.ms_of_day()).unwrap()
+        let mut converted =
+            Self::new_with_u24_days(value.ccsds_days_as_u32(), value.ms_of_day()).unwrap();
+        converted.set_submillis(value.submillis_precision(), value.submillis());
+        converted
     }
 }
 
@@ -1029,10 +1032,9 @@ impl TryFrom<CdsTime<DaysLen24Bits>> for CdsTime<DaysLen16Bits> {
         if ccsds_days > u16::MAX as u32 {
             return Err(CdsError::InvalidCcsdsDays(ccsds_days as i64));
         }
-        Ok(Self::new_with_u16_days(
-            ccsds_days as u16,
-            value.ms_of_day(),
-        ))
+        let mut converted = Self::new_with_u16_days(ccsds_days as u16, value.ms_of_day());
+        converted.set_submillis(value.submillis_precision(), value.submillis());
+        Ok(converted)
     }
 }
 
@@ -1259,13 +1261,8 @@ fn add_for_max_ccsds_days_val<T: ProvidesDaysLength>(
     let mut next_ccsds_days = time_provider.ccsds_days_as_u32();
     let mut next_ms_of_day = time_provider.ms_of_day;
     // Increment CCSDS days by a certain amount while also accounting for overflow.
-    let increment_days = |ccsds_days: &mut u32, days_inc: u32| {
-        let days_addition: u64 = *ccsds_days as u64 + days_inc as u64;
-        if days_addition > max_days_val as u64 {
-            *ccsds_days = (days_addition - max_days_val as u64) as u32;
-        } else {
-            *ccsds_days += days_inc;
-        }
+    let increment_days = |ccsds_days: &mut u32, days_inc: u64| {
+        *ccsds_days = ((*ccsds_days as u64 + days_inc) % (max_days_val as u64 + 1)) as u32;
     };
     // Increment MS of day by a certain amount while also accounting for overflow, where
     // the new value exceeds the MS of a day.
@@ -1319,10 +1316,7 @@ fn add_for_max_ccsds_days_val<T: ProvidesDaysLength>(
     let secs_of_day = (full_seconds % SECONDS_PER_DAY as u64) as u32;
     let ms_of_day = secs_of_day * 1000;
     increment_ms_of_day(&mut next_ms_of_day, ms_of_day, &mut next_ccsds_days);
-    increment_days(
-        &mut next_ccsds_days,
-        (full_seconds as u32 - secs_of_day) / SECONDS_PER_DAY,
-    );
+    increment_days(&mut next_ccsds_days, full_seconds / SECONDS_PER_DAY as u64);
     (next_ccsds_days, next_ms_of_day, submillis)
 }
 
@@ -2357,5 +2351,55 @@ mod tests {
         assert_eq!(timelib_dt.hour(), 0);
         assert_eq!(timelib_dt.minute(), 0);
         assert_eq!(timelib_dt.second(), 0);
+    }
+
+    #[test]
+    fn test_unix_secs_before_1970() {
+        // 1969-12-31, 00:00 and 12:00.
+        let midnight = CdsTime::new_with_u16_days(4382, 0);
+        let noon = CdsTime::new_with_u16_days(4382, 12 * 3600 * 1000);
+        assert_eq!(midnight.unix_secs(), -86_400);
+        assert_eq!(noon.unix_secs(), -43_200);
+    }
+
+    #[test]
+    fn test_unix_time_submillis_of_a_millisecond_and_more() {
+        // Day 40, 16786.982 s and 43566 us.
+        let stamp = [0x41, 0, 0x28, 1, 0, 0x26, 0x26, 0xAA, 0x2E];
+        let time = CdsTime::from_bytes_with_u16_days(&stamp).unwrap();
+        assert_eq!(time.unix_time(), UnixTime::new(-375_218_413, 25_566_000));
+    }
+
+    #[test]
+    fn test_add_duration_days_wrap_to_zero() {
+        let last = CdsTime::new_with_u16_days(u16::MAX, 0);
+        assert_eq!((last + Duration::from_secs(86_400)).ccsds_days(), 0);
+    }
+
+    #[test]
+    fn test_set_submillis_refused_changes_nothing() {
+        let mut time = CdsTime::new_with_u16_days(1, 1);
+        assert!(time.set_submillis(SubmillisPrecision::Microseconds, 5));
+        let before = time;
+        assert!(!time.set_submillis(SubmillisPrecision::Microseconds, 70_000));
+        assert_eq!(time, before);
+    }
+
+    #[test]
+    fn test_update_from_now_updates_submillis() {
+        let mut time = CdsTime::new_with_u16_days(1, 1);
+        // No time from the system clock has this many picoseconds: it counts nanoseconds.
+        assert!(time.set_submillis(SubmillisPrecision::Picoseconds, 1));
+        time.update_from_now().unwrap();
+        assert_ne!(time.submillis, 1);
+    }
+
+    #[test]
+    fn test_conversion_between_day_lengths_keeps_submillis() {
+        let mut short = CdsTime::new_with_u16_days(20_000, 1);
+        assert!(short.set_submillis(SubmillisPrecision::Microseconds, 5));
+        let long = CdsTime::<DaysLen24Bits>::from(short);
+        assert_eq!(long.unix_time(), short.unix_time());
+        assert_eq!(CdsTime::<DaysLen16Bits>::try_from(long), Ok(short));
     }
 }
