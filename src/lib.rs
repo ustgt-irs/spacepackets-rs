@@ -94,6 +94,7 @@ use crate::crc::CRC_CCITT_FALSE;
 pub mod cfdp;
 pub mod crc;
 pub mod ecss;
+pub mod encap;
 pub mod seq_count;
 pub mod time;
 pub mod uslp;

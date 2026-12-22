@@ -24,6 +24,7 @@ jobs:
           - cfdp_pdu
           - cfdp_tlv
           - uslp
+          - encap
           - time
           - time_math
           - creators

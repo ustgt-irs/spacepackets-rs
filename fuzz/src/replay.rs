@@ -17,6 +17,7 @@ fn main() {
         Some("cfdp_pdu") => spacepackets_fuzz::cfdp_pdu,
         Some("cfdp_tlv") => spacepackets_fuzz::cfdp_tlv,
         Some("uslp") => spacepackets_fuzz::uslp,
+        Some("encap") => spacepackets_fuzz::encap,
         Some("time") => spacepackets_fuzz::time,
         Some("time_math") => spacepackets_fuzz::time_math,
         Some("creators") => spacepackets_fuzz::creators,
