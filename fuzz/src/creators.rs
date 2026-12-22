@@ -12,6 +12,9 @@ use spacepackets::cfdp::pdu::{
 use spacepackets::cfdp::tlv::{EntityIdTlv, FilestoreActionCode, FilestoreResponseTlv};
 use spacepackets::cfdp::{ChecksumType, ConditionCode, CrcFlag, Direction, LargeFileFlag};
 use spacepackets::ecss::{CreatorConfig, MessageTypeId, tc, tm};
+use spacepackets::encap::{
+    EncapsulationPacketCreator, EncapsulationPacketReader, EncapsulationProtocolId,
+};
 use spacepackets::uslp::{
     ConstructionRule, PrimaryHeader, SourceOrDestField, TransferFrameCreator,
     TransferFrameDataFieldHeader, TransferFrameReader, UslpProtocolId,
@@ -76,8 +79,8 @@ fn fault_location_from_input(data: &mut FuzzInput) -> Option<EntityIdTlv> {
 /// reads it back.
 pub fn creators(data: &[u8]) {
     let mut data = FuzzInput::new(data);
-    // One of the 9 arms of the match below.
-    let kind = data.take_u8() % 9;
+    // One of the 10 arms of the match below.
+    let kind = data.take_u8() % 10;
     let checksum = data.take_bool();
     // Only the length of the payload comes from the input, see `FuzzInput::take_len`.
     let payload = vec![0x5a; data.take_len()];
@@ -347,6 +350,21 @@ pub fn creators(data: &[u8]) {
                 read_back.primary_header().vc_frame_count(),
                 header.vc_frame_count()
             );
+        }
+        9 => {
+            // Encapsulation packet. The payload always fits a four octet length field, so the
+            // creator may only refuse an empty non-idle packet.
+            let Ok(packet) =
+                EncapsulationPacketCreator::new(EncapsulationProtocolId::Cfdp, &payload)
+            else {
+                assert!(payload.is_empty());
+                return;
+            };
+            let written = packet.to_vec();
+            assert_eq!(written.len(), packet.packet_len());
+            let read_back = EncapsulationPacketReader::new(&written).unwrap();
+            assert_eq!(read_back.header(), packet.header());
+            assert_eq!(read_back.data(), payload);
         }
         _ => unreachable!(),
     }

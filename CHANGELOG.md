@@ -8,7 +8,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 # [unreleased]
 
+## Added
+
+- Encapsulation Packet Protocol support (CCSDS 133.1-B-3) in the new `encap` module.
+
 ## Fixed
+
+Several CFDP PDU readers panicked on malformed input instead of returning an error. They also
+read fields from bytes behind the PDU, like trailing bytes in the buffer or the CRC.
 
 Sequence counters shared between threads could hand out a number twice.
 
@@ -17,14 +24,6 @@ Sequence counters shared between threads could hand out a number twice.
   steps, so two CFDP transfers started at the same time could get the same transaction ID.
 - The impl for `&T` and `SequenceCounterOnFile` now pass `get_and_increment` on to the counter
   they wrap, so it stays atomic.
-
-# [v0.20.0] 2026-12-18
-
-## Fixed
-
-Several CFDP PDU readers panicked on malformed input instead of returning an error. They also
-read fields from bytes behind the PDU, like trailing bytes in the buffer or the CRC.
-
 - `EofPdu::from_bytes` now includes the PDU header in its minimum length check and only parses the
   fault location from bytes of the PDU.
 - `FileDataPdu::from_bytes` now checks that the segment metadata and the offset field fit into the
@@ -902,8 +901,7 @@ The timestamp of `PusTm` is now optional. See Added and Changed section for deta
 Initial release with CCSDS Space Packet Primary Header implementation and basic PUS TC and TM
 implementations.
 
-[unreleased]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.20.0...HEAD
-[v0.20.0]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.19.0...v0.20.0
+[unreleased]: https://github.com/ustgt-irs/spacepackets-rs/compare/v0.19.0...HEAD
 [v0.19.0]: https://github.com/ustgt-irs/spacepackets-rs/releases/tag/v0.19.0
 [v0.18.0]: https://egit.irs.uni-stuttgart.de/rust/spacepackets/compare/v0.17.0...v0.18.0
 [v0.17.0]: https://egit.irs.uni-stuttgart.de/rust/spacepackets/compare/v0.16.1...v0.17.0
