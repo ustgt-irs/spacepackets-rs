@@ -1,7 +1,7 @@
 # Fuzz targets
 
 One target per family of readers (`space_packet`, `pus_c`, `pus_a`, `cfdp_pdu`, `cfdp_tlv`, `uslp`,
-`time`), one for the arithmetic of the time types (`time_math`) and one for the creators
+`encap`, `time`), one for the arithmetic of the time types (`time_math`) and one for the creators
 (`creators`). The first lines of `src/lib.rs` say what the readers are held to.
 
 ```sh

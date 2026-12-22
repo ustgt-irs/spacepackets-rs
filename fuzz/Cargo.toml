@@ -83,6 +83,14 @@ doc = false
 bench = false
 
 [[bin]]
+name = "encap"
+path = "fuzz_targets/encap.rs"
+required-features = ["fuzzer"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "time"
 path = "fuzz_targets/time.rs"
 required-features = ["fuzzer"]

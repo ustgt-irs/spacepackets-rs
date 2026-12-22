@@ -26,6 +26,7 @@ use spacepackets::cfdp::tlv::{
     EntityIdTlv, FilestoreRequestTlv, FilestoreResponseTlv, Tlv, msg_to_user,
 };
 use spacepackets::ecss::{PusPacket, tc, tc_pus_a, tm, tm_pus_a};
+use spacepackets::encap::{EncapsulationHeader, EncapsulationPacketReader};
 use spacepackets::time::{CcsdsTimeProvider, TimeReader, TimeWriter, cds, cuc};
 use spacepackets::uslp::{PrimaryHeader, TransferFrameDataFieldHeader, TransferFrameReader};
 use spacepackets::util::UnsignedByteField;
@@ -497,6 +498,21 @@ pub fn uslp(data: &[u8]) {
     if let Some(data) = with_valid_crc(data, header.len_header(), len) {
         check_trailing_bytes_are_ignored(&data, len, read(true));
     }
+}
+
+/// Fuzz target for encapsulation packets.
+pub fn encap(data: &[u8]) {
+    let Ok(header) = EncapsulationHeader::from_bytes(data) else {
+        return;
+    };
+    let mut written = vec![0; header.header_len()];
+    header.write_to_bytes(&mut written).unwrap();
+    check_reads_back_the_same(&header, &written, EncapsulationHeader::from_bytes);
+    assert_eq!(header.header_len() + header.data_len(), header.packet_len());
+    check_trailing_bytes_are_ignored(data, header.packet_len(), |bytes| {
+        let packet = EncapsulationPacketReader::new(bytes).ok()?;
+        Some(format!("{:?} {:?}", packet.header(), packet.data()))
+    });
 }
 
 /// So the accessors run on random times as well.
