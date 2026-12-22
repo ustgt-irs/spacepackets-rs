@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 # [unreleased]
 
+## Fixed
+
+Sequence counters shared between threads could hand out a number twice.
+
+- `get_and_increment` of the `SequenceCounter` impls for the atomic integers of `core` and
+  `portable-atomic` now takes the number with one `fetch_add`. It read and incremented in two
+  steps, so two CFDP transfers started at the same time could get the same transaction ID.
+- The impl for `&T` and `SequenceCounterOnFile` now pass `get_and_increment` on to the counter
+  they wrap, so it stays atomic.
+
 # [v0.20.0] 2026-12-18
 
 ## Fixed
