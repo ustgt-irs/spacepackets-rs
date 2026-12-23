@@ -148,7 +148,7 @@ pub enum InvalidHeaderError {
     /// A packet without data must have the idle protocol ID (4.1.3.1.5).
     #[error("packet without data with non-idle protocol ID {0}")]
     EmptyPacketNotIdle(u8),
-    /// The packet length does not fit into a four octet length field.
+    /// The packet length does not fit into the length field.
     #[error("packet data length {0} too large")]
     DataTooLarge(usize),
 }
@@ -225,24 +225,46 @@ impl EncapsulationHeader {
         epi: EncapsulationProtocolId,
         data_len: usize,
     ) -> Result<Self, InvalidHeaderError> {
-        let fields = if let Ok(packet_len) = u8::try_from(data_len.saturating_add(2)) {
-            FieldsForLength::One { packet_len }
-        } else if let Ok(packet_len) = u16::try_from(data_len.saturating_add(4)) {
-            FieldsForLength::Two {
+        let len_of_len = if data_len <= u8::MAX as usize - 2 {
+            LengthOfLength::One
+        } else if data_len <= u16::MAX as usize - 4 {
+            LengthOfLength::Two
+        } else {
+            LengthOfLength::Four
+        };
+        Self::new_with_len_of_len(epi, len_of_len, data_len)
+    }
+
+    /// Creates a header with a fixed header size for the given data length.
+    ///
+    /// Useful if the receiver only supports one header size. The user defined, EPI extension and
+    /// CCSDS defined fields are set to zero if they are present.
+    pub fn new_with_len_of_len(
+        epi: EncapsulationProtocolId,
+        len_of_len: LengthOfLength,
+        data_len: usize,
+    ) -> Result<Self, InvalidHeaderError> {
+        let too_large = InvalidHeaderError::DataTooLarge(data_len);
+        let packet_len = data_len
+            .checked_add(len_of_len.header_len())
+            .ok_or(too_large)?;
+        let fields = match len_of_len {
+            LengthOfLength::Zero if data_len > 0 => return Err(too_large),
+            LengthOfLength::Zero => FieldsForLength::None,
+            LengthOfLength::One => FieldsForLength::One {
+                packet_len: packet_len.try_into().map_err(|_| too_large)?,
+            },
+            LengthOfLength::Two => FieldsForLength::Two {
                 user_defined: u4::ZERO,
                 epi_ext: u4::ZERO,
-                packet_len,
-            }
-        } else {
-            FieldsForLength::Four {
+                packet_len: packet_len.try_into().map_err(|_| too_large)?,
+            },
+            LengthOfLength::Four => FieldsForLength::Four {
                 user_defined: u4::ZERO,
                 epi_ext: u4::ZERO,
                 ccsds_defined: 0,
-                packet_len: data_len
-                    .checked_add(8)
-                    .and_then(|len| u32::try_from(len).ok())
-                    .ok_or(InvalidHeaderError::DataTooLarge(data_len))?,
-            }
+                packet_len: packet_len.try_into().map_err(|_| too_large)?,
+            },
         };
         Self::new(u3::new(epi as u8), fields)
     }
@@ -513,6 +535,103 @@ mod tests {
         check(254, LengthOfLength::Two);
         check(u16::MAX as usize - 4, LengthOfLength::Two);
         check(u16::MAX as usize - 3, LengthOfLength::Four);
+    }
+
+    #[test]
+    fn fixed_header_size() {
+        let new = |len_of_len, data_len| {
+            EncapsulationHeader::new_with_len_of_len(
+                EncapsulationProtocolId::Ipe,
+                len_of_len,
+                data_len,
+            )
+        };
+        for (len_of_len, max_data_len) in [
+            (LengthOfLength::One, u8::MAX as usize - 2),
+            (LengthOfLength::Two, u16::MAX as usize - 4),
+        ] {
+            for data_len in [1, max_data_len] {
+                let header = new(len_of_len, data_len).unwrap();
+                assert_eq!(header.len_of_len(), len_of_len);
+                assert_eq!(header.data_len(), data_len);
+            }
+            assert_eq!(
+                new(len_of_len, max_data_len + 1),
+                Err(InvalidHeaderError::DataTooLarge(max_data_len + 1))
+            );
+        }
+        let header = new(LengthOfLength::Four, 1).unwrap();
+        assert_eq!(header.packet_len(), 9);
+        assert_eq!(
+            new(LengthOfLength::Four, usize::MAX),
+            Err(InvalidHeaderError::DataTooLarge(usize::MAX))
+        );
+    }
+
+    // On 32-bit targets, the packet length overflows usize before it exceeds the length field.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn four_octet_len_upper_limit() {
+        let max_data_len = u32::MAX as usize - 8;
+        let new = |data_len| {
+            EncapsulationHeader::new_with_len_of_len(
+                EncapsulationProtocolId::Ipe,
+                LengthOfLength::Four,
+                data_len,
+            )
+        };
+        let header = new(max_data_len).unwrap();
+        assert_eq!(header.packet_len(), u32::MAX as usize);
+        assert_eq!(header.data_len(), max_data_len);
+        assert_eq!(
+            new(max_data_len + 1),
+            Err(InvalidHeaderError::DataTooLarge(max_data_len + 1))
+        );
+    }
+
+    #[test]
+    fn fixed_header_size_without_data() {
+        for len_of_len in [
+            LengthOfLength::One,
+            LengthOfLength::Two,
+            LengthOfLength::Four,
+        ] {
+            let idle = EncapsulationHeader::new_with_len_of_len(
+                EncapsulationProtocolId::Idle,
+                len_of_len,
+                0,
+            )
+            .unwrap();
+            assert_eq!(idle.len_of_len(), len_of_len);
+            assert_eq!(idle.packet_len(), len_of_len.header_len());
+            assert_eq!(
+                EncapsulationHeader::new_with_len_of_len(
+                    EncapsulationProtocolId::Cfdp,
+                    len_of_len,
+                    0
+                ),
+                Err(InvalidHeaderError::EmptyPacketNotIdle(0b011))
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_one_octet_header() {
+        let new = |epi, data_len| {
+            EncapsulationHeader::new_with_len_of_len(epi, LengthOfLength::Zero, data_len)
+        };
+        assert_eq!(
+            new(EncapsulationProtocolId::Idle, 0),
+            Ok(EncapsulationHeader::IDLE_ONE_OCTET)
+        );
+        assert_eq!(
+            new(EncapsulationProtocolId::Idle, 1),
+            Err(InvalidHeaderError::DataTooLarge(1))
+        );
+        assert_eq!(
+            new(EncapsulationProtocolId::Cfdp, 0),
+            Err(InvalidHeaderError::OneOctetHeaderNotIdle(0b011))
+        );
     }
 
     #[test]

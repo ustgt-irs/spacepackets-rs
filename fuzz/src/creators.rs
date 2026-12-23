@@ -13,7 +13,8 @@ use spacepackets::cfdp::tlv::{EntityIdTlv, FilestoreActionCode, FilestoreRespons
 use spacepackets::cfdp::{ChecksumType, ConditionCode, CrcFlag, Direction, LargeFileFlag};
 use spacepackets::ecss::{CreatorConfig, MessageTypeId, tc, tm};
 use spacepackets::encap::{
-    EncapsulationPacketCreator, EncapsulationPacketReader, EncapsulationProtocolId,
+    EncapsulationHeader, EncapsulationPacketCreator, EncapsulationPacketReader,
+    EncapsulationProtocolId, LengthOfLength,
 };
 use spacepackets::uslp::{
     ConstructionRule, PrimaryHeader, SourceOrDestField, TransferFrameCreator,
@@ -73,6 +74,48 @@ fn file_size_from_input(data: &mut FuzzInput) -> u64 {
 fn fault_location_from_input(data: &mut FuzzInput) -> Option<EntityIdTlv> {
     data.take_bool()
         .then(|| EntityIdTlv::new(UnsignedByteField::new(2, 9)))
+}
+
+fn encap_protocol_id_from_input(data: &mut FuzzInput) -> EncapsulationProtocolId {
+    let protocol_ids = [
+        EncapsulationProtocolId::Cfdp,
+        EncapsulationProtocolId::Idle,
+        EncapsulationProtocolId::Ltp,
+        EncapsulationProtocolId::Ipe,
+        EncapsulationProtocolId::Bundle,
+        EncapsulationProtocolId::Extended,
+        EncapsulationProtocolId::MissionSpecificOrPrivate,
+    ];
+    protocol_ids[usize::from(data.take_u8()) % protocol_ids.len()]
+}
+
+/// The header must be created exactly if the data fits, and only idle packets may be empty.
+fn check_encap_header_with_fixed_size(
+    protocol_id: EncapsulationProtocolId,
+    len_of_len: LengthOfLength,
+    data_len: usize,
+) {
+    let max_data_len = match len_of_len {
+        LengthOfLength::Zero => 0,
+        LengthOfLength::One => usize::from(u8::MAX) - 2,
+        LengthOfLength::Two => usize::from(u16::MAX) - 4,
+        // More than the fuzzer ever asks for.
+        LengthOfLength::Four => usize::MAX,
+    };
+    let may_be_empty = protocol_id == EncapsulationProtocolId::Idle;
+    let is_valid = data_len <= max_data_len && (data_len > 0 || may_be_empty);
+
+    let result = EncapsulationHeader::new_with_len_of_len(protocol_id, len_of_len, data_len);
+    assert_eq!(result.is_ok(), is_valid, "{result:?}");
+    let Ok(header) = result else {
+        return;
+    };
+    assert_eq!(header.protocol_id(), Ok(protocol_id));
+    assert_eq!(header.len_of_len(), len_of_len);
+    assert_eq!(header.data_len(), data_len);
+    let mut written = vec![0; header.header_len()];
+    header.write_to_bytes(&mut written).unwrap();
+    assert_eq!(EncapsulationHeader::from_bytes(&written), Ok(header));
 }
 
 /// Fuzz target for the creators. Builds a packet from parameters taken from the input, then
@@ -352,12 +395,14 @@ pub fn creators(data: &[u8]) {
             );
         }
         9 => {
-            // Encapsulation packet. The payload always fits a four octet length field, so the
-            // creator may only refuse an empty non-idle packet.
-            let Ok(packet) =
-                EncapsulationPacketCreator::new(EncapsulationProtocolId::Cfdp, &payload)
-            else {
-                assert!(payload.is_empty());
+            // Encapsulation packet.
+            let protocol_id = encap_protocol_id_from_input(&mut data);
+            let len_of_len = LengthOfLength::new_with_raw_value(u2::new(data.take_u8() % 4));
+            check_encap_header_with_fixed_size(protocol_id, len_of_len, payload.len());
+            // The payload always fits a four octet length field, so the creator may only refuse an
+            // empty non-idle packet.
+            let Ok(packet) = EncapsulationPacketCreator::new(protocol_id, &payload) else {
+                assert!(payload.is_empty() && protocol_id != EncapsulationProtocolId::Idle);
                 return;
             };
             let written = packet.to_vec();
