@@ -66,6 +66,10 @@ in `fuzz/` and by mutation testing.
   submillisecond field of a millisecond and more instead of panicking. `UnixTime + Duration` no
   longer subtracts before 1970.
 - `CdsTime + Duration` now starts the days again at 0, not at 1.
+- The `CdsTime` constructors for UNIX and `chrono` times now accept the first day of the CCSDS
+  epoch. They only accepted its midnight and returned `CdsError::DateBeforeCcsdsEpoch` for the rest
+  of the day.
+- `CdsTime::now_with_u24_days_ps_precision` now uses picoseconds instead of microseconds.
 - `CdsTime::set_submillis` changes nothing when it refuses a value. `CdsTime::update_from_now` and
   the conversions between 16 and 24 bits of days now keep the submilliseconds.
 - `ms_of_day` now counts the fraction of a second in milliseconds.
