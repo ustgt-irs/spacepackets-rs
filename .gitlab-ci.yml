@@ -14,18 +14,18 @@ default:
 
 check:
   script:
-    - cargo check --release
+    - cargo check -p spacepackets --release
 
 test:
   script:
     - curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/cargo/bin
-    - cargo nextest run --all-features
-    - cargo test --doc
+    - cargo nextest run -p spacepackets --all-features
+    - cargo test -p spacepackets --doc
 
 msrv:
   image: rust:1.88
   script:
-    - cargo check --release --all-features
+    - cargo check -p spacepackets --release --all-features
 
 cross-check:
   parallel:
@@ -43,7 +43,7 @@ cross-check:
       - target/
   script:
     - rustup target add ${TARGET}
-    - cargo check --release --target=${TARGET} --no-default-features
+    - cargo check -p spacepackets --release --target=${TARGET} --no-default-features
 
 fmt:
   cache: []
@@ -56,9 +56,9 @@ docs:
   variables:
     RUSTDOCFLAGS: --cfg docsrs --generate-link-to-definition -Z unstable-options
   script:
-    - cargo +nightly doc --all-features --no-deps
+    - cargo +nightly doc -p spacepackets --all-features --no-deps
 
 clippy:
   script:
     - rustup component add clippy
-    - cargo clippy -- -D warnings
+    - cargo clippy --workspace --all-targets --all-features -- -D warnings
