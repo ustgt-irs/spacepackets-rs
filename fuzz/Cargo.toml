@@ -1,7 +1,7 @@
 [package]
 name = "spacepackets-fuzz"
-version = "0.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 publish = false
 
 [package.metadata]
@@ -14,18 +14,10 @@ fuzzer = ["dep:libfuzzer-sys"]
 
 [dependencies]
 libfuzzer-sys = { version = "0.4", optional = true }
-arbitrary-int = "2"
-crc = "3.3"
-spacepackets = { path = "..", features = ["timelib"] }
+arbitrary-int = { workspace = true }
+crc = { workspace = true }
+spacepackets = { workspace = true, features = ["timelib"] }
 
-# Not a part of any workspace above this directory.
-[workspace]
-
-[profile.release]
-debug = 1
-# The checks of a debug build, as in the fuzz targets.
-debug-assertions = true
-overflow-checks = true
 
 [[bin]]
 name = "replay"

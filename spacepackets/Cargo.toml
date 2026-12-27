@@ -1,0 +1,53 @@
+[package]
+name = "spacepackets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Generic implementations for various CCSDS and ECSS packet standards"
+repository = "https://github.com/ustgt-irs/spacepackets-rs"
+readme = "../README.md"
+license = "Apache-2.0"
+keywords = ["no-std", "space", "packets", "ccsds", "ecss"]
+categories = [
+    "aerospace",
+    "aerospace::space-protocols",
+    "no-std",
+    "hardware-support",
+    "embedded",
+]
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+crc = { workspace = true }
+delegate = { workspace = true }
+paste = { workspace = true }
+zerocopy = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }
+num_enum = { workspace = true }
+num-traits = { workspace = true }
+serde = { workspace = true, optional = true, features = ["derive"] }
+arbitrary-int = { workspace = true }
+portable-atomic = { workspace = true, optional = true }
+bitbybit = { workspace = true }
+
+time = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+defmt = { workspace = true, optional = true }
+
+[features]
+default = ["std"]
+std = ["alloc", "chrono/std", "chrono/clock", "thiserror/std"]
+portable-atomic = ["dep:portable-atomic", "portable-atomic/require-cas"]
+defmt = ["dep:defmt", "arbitrary-int/defmt"]
+serde = ["dep:serde", "chrono?/serde", "arbitrary-int/serde"]
+alloc = ["chrono?/alloc", "defmt?/alloc", "serde?/alloc"]
+timelib = ["dep:time"]
+
+[dev-dependencies]
+postcard = { version = "1", features = ["alloc"] }
+chrono = "0.4"
+tempfile = "3"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--generate-link-to-definition"]
