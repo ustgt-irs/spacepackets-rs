@@ -636,7 +636,7 @@ impl CdsTime<DaysLen24Bits> {
     /// Like [Self::now_with_u24_days] but with picoseconds sub-millisecond precision.
     #[cfg(feature = "std")]
     pub fn now_with_u24_days_ps_precision() -> Result<Self, StdTimestampError> {
-        Self::now_generic_with_us_prec(LengthOfDaySegment::Long24Bits)
+        Self::from_now_generic_ps_prec(LengthOfDaySegment::Long24Bits)
     }
 
     /// Constructor from the CDS timestamp as a raw byte array.
@@ -1056,7 +1056,7 @@ impl ConversionFromUnix {
     ) -> Result<Self, DateBeforeCcsdsEpochError> {
         let (unix_days, secs_of_day) = calc_unix_days_and_secs_of_day(unix_seconds);
         let ccsds_days = unix_to_ccsds_days(unix_days);
-        if ccsds_days == 0 && (secs_of_day > 0 || subsec_nanos > 0) || ccsds_days < 0 {
+        if ccsds_days < 0 {
             return Err(DateBeforeCcsdsEpochError(
                 UnixTime::new_checked(unix_seconds, subsec_nanos)
                     .expect("unix timestamp creation failed"),
@@ -1632,6 +1632,10 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     fn test_time_now_ps_prec_u24_days() {
         let timestamp_now = CdsTime::now_with_u24_days_ps_precision().unwrap();
+        assert_eq!(
+            timestamp_now.submillis_precision(),
+            SubmillisPrecision::Picoseconds
+        );
         let compare_stamp = chrono::Utc::now();
         generic_now_test(timestamp_now, compare_stamp);
     }
@@ -1993,6 +1997,24 @@ mod tests {
                     panic!("unexpected error {}", e)
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_creation_on_first_day_of_ccsds_epoch() {
+        for (ms_of_day, submillis) in [(0, 0), (0, 1), (5000, 0), (86_399_999, 999)] {
+            let mut stamp = CdsTime::new_with_u16_days(0, ms_of_day);
+            stamp.set_submillis(SubmillisPrecision::Microseconds, submillis);
+
+            let from_unix = CdsTime::from_unix_time_with_u16_days(
+                &stamp.unix_time(),
+                SubmillisPrecision::Microseconds,
+            );
+            assert_eq!(from_unix, Ok(stamp));
+
+            let from_dt =
+                CdsTime::from_dt_with_u16_days_us_precision(&stamp.chrono_date_time().unwrap());
+            assert_eq!(from_dt, Ok(stamp));
         }
     }
 
