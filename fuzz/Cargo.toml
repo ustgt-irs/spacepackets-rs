@@ -1,6 +1,5 @@
 [package]
 name = "spacepackets-fuzz"
-version.workspace = true
 edition.workspace = true
 publish = false
 
@@ -13,11 +12,11 @@ default = ["fuzzer"]
 fuzzer = ["dep:libfuzzer-sys"]
 
 [dependencies]
-libfuzzer-sys = { version = "0.4", optional = true }
 arbitrary-int = { workspace = true }
 crc = { workspace = true }
 spacepackets = { workspace = true, features = ["timelib"] }
 
+libfuzzer-sys = { version = "0.4", optional = true }
 
 [[bin]]
 name = "replay"
