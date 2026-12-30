@@ -1,9 +1,7 @@
 all: check build clippy embedded test check-fmt docs coverage
 
-# The fuzz crate is its own workspace, so it needs its own calls.
 clippy:
-  cargo clippy -- -D warnings
-  cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 fmt:
   cargo fmt --all
@@ -11,40 +9,46 @@ fmt:
 check-fmt:
   cargo fmt --all -- --check
 
-check:
-  cargo check --all-features
-  cargo check --manifest-path fuzz/Cargo.toml --all-targets
+check *args:
+  cargo check --workspace --all-features --all-targets {{args}}
+
+check-lib *args:
+  cargo check -p spacepackets --release {{args}}
 
 embedded:
   cargo build --target thumbv7em-none-eabihf --no-default-features
   cargo build --target thumbv6m-none-eabi --no-default-features
 
 test:
-  cargo nextest r --all-features
-  cargo test --doc
+  cargo nextest run -p spacepackets --all-features
+  cargo test -p spacepackets --doc
 
 build:
-  cargo build --all-features
+  cargo build --workspace --all-features
 
 docs:
-  RUSTDOCFLAGS="--cfg docsrs -Z unstable-options --generate-link-to-definition" cargo +nightly doc --all-features --no-deps
+  RUSTDOCFLAGS="--cfg docsrs -Z unstable-options --generate-link-to-definition" cargo +nightly doc -p spacepackets --all-features --no-deps
 
 docs-html:
-  RUSTDOCFLAGS="--cfg docsrs -Z unstable-options --generate-link-to-definition" cargo +nightly doc --all-features --open
+  RUSTDOCFLAGS="--cfg docsrs -Z unstable-options --generate-link-to-definition" cargo +nightly doc -p spacepackets --all-features --open
 
 coverage:
-  cargo llvm-cov nextest
+  cargo llvm-cov nextest -p spacepackets
 
 coverage-html:
-  cargo llvm-cov nextest --html --open
+  cargo llvm-cov nextest -p spacepackets --html --open
 
 # The crate forbids unsafe code, so the fuzzers run without a sanitizer. That works on stable.
 # Runs one fuzz target until the first failure. Extra arguments go to cargo fuzz.
+# These `CARGO_PROFILE_*` overrides enable the extra debug checks used by fuzz targets.
 fuzz target *args:
+  CARGO_PROFILE_RELEASE_DEBUG=1 \
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
   cargo fuzz run --sanitizer none {{target}} {{args}}
 
 # Runs every fuzz target for the given number of seconds.
 fuzz-all seconds="60":
   for target in fuzz/fuzz_targets/*.rs; do \
-    cargo fuzz run --sanitizer none "$(basename "$target" .rs)" -- -max_total_time={{seconds}} || exit 1; \
+    just fuzz "$(basename "$target" .rs)" -- -max_total_time={{seconds}} || exit 1; \
   done

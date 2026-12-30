@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --release
+      - uses: taiki-e/install-action@just
+      - run: just check
 
   test:
     name: Run Tests
@@ -21,10 +22,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install nextest
-        uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --all-features
-      - run: cargo test --doc
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest, just
+      - run: just test
 
   msrv:
     name: Check MSRV
@@ -33,7 +34,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --release --all-features
+      - uses: taiki-e/install-action@just
+      - run: just check-lib --all-features
 
   cross-check:
     name: Check Cross-Compilation
@@ -49,10 +51,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: "armv7-unknown-linux-gnueabihf, thumbv7em-none-eabihf, thumbv6m-none-eabi"
+      - uses: taiki-e/install-action@just
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo check --release --target=${{matrix.target}} --no-default-features
+      - run: just check-lib --target=${{matrix.target}} --no-default-features
 
   fmt:
     name: Check formatting
@@ -62,7 +65,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --all -- --check
+      - uses: taiki-e/install-action@just
+      - run: just check-fmt
 
   docs:
     name: Check Documentation Build
@@ -71,7 +75,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
-      - run: RUSTDOCFLAGS="--cfg docsrs --generate-link-to-definition -Z unstable-options" cargo +nightly doc --all-features --no-deps
+      - uses: taiki-e/install-action@just
+      - run: just docs
 
   clippy:
     name: Clippy
@@ -82,9 +87,5 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .
-            fuzz
       - uses: taiki-e/install-action@just
       - run: just clippy
